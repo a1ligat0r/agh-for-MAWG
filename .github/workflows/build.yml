@@ -35,6 +35,8 @@ jobs:
           CC: ${{ matrix.cc }}
           VERSION: ${{ github.ref_name }}
         run: |
+          VERSION="${{ github.ref_name }}"
+          if [ "${{ github.ref_type }}" = "branch" ]; then VERSION=latest; fi
           make clean
           make CFLAGS="-O2 -static ${{ matrix.flags }}" LDFLAGS="-static"
           mkdir -p dist/pkg
@@ -51,7 +53,7 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     needs: cross
     runs-on: ubuntu-24.04
     steps:
@@ -63,6 +65,10 @@ jobs:
       - run: cd dist && sha256sum *.tar.gz > sha256sum.txt
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_type == 'branch' && 'latest' || github.ref_name }}
+          target_commitish: main
+          name: ${{ github.ref_type == 'branch' && 'Latest build' || github.ref_name }}
+          make_latest: true
           files: |
             dist/*.tar.gz
             dist/sha256sum.txt
