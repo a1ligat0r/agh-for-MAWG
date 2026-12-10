@@ -14,9 +14,9 @@ Only A questions with A answer addresses are retained. AAAA, CNAME-only, PTR and
     make test
     build/agh-for-mawg -h
 
-GitHub Actions builds static binaries for amd64, 386, arm, arm64, mips, mipsle and riscv64 and publishes checksums on version tags. OpenWrt procd and Keenetic/Entware init examples are in pack/. Copy the binary to /usr/bin/agh-for-mawg (OpenWrt) or /opt/bin/agh-for-mawg (Entware), install the matching init script with executable permissions (chmod 755), and configure the AGH URL. Start and enable the service; then in MAWG → System → AdGuard Home — DNS log, set http://127.0.0.1:8097 and enable matching. Example AGH URL: http://192.168.1.2:3000/control/querylog?limit=1000.
+GitHub Actions builds static binaries for amd64, 386, arm, arm64, mips, mipsle and riscv64 and publishes checksums on version tags. OpenWrt procd and Keenetic/Entware init examples are in pack/. MAWG can install or update the collector directly from GitHub Releases, or from the per-architecture tar.gz archive uploaded in System → AdGuard Home. The archives contain the binary and both service scripts. The panel writes `/etc/agh-for-mawg.conf` on OpenWrt or `/opt/etc/agh-for-mawg.conf` on Keenetic and manages service start/stop/uninstall. Configure the AdGuard Home query-log URL and optional username/password in the AGH card; credentials are stored as Basic-auth material for the collector and are not sent to the collector API. The local collector API defaults to `http://127.0.0.1:8097`. Example AGH URL: http://192.168.1.2:3000/control/querylog?limit=1000.
 
-The daemon currently supports plain HTTP AGH endpoints on a trusted LAN. AGH Basic credentials are supplied as base64 of username:password using -a. Do not expose the daemon API to WAN. The local API binds to 127.0.0.1:8097 by default.
+The daemon currently supports plain HTTP AGH endpoints on a trusted LAN. AGH Basic credentials are supplied to the daemon as base64 of username:password using -a; MAWG writes this value into the service configuration when credentials are entered in the panel. Do not expose the daemon API to WAN. The local API binds to 127.0.0.1:8097 by default.
 
 ## API
 
