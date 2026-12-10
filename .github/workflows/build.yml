@@ -30,19 +30,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y ${{ matrix.pkg }}
-      - name: Build
+      - name: Build and package
         env:
           CC: ${{ matrix.cc }}
           VERSION: ${{ github.ref_name }}
         run: |
           make clean
           make CFLAGS="-O2 -static ${{ matrix.flags }}" LDFLAGS="-static"
-          mkdir -p dist
-          cp build/agh-for-mawg dist/agh-for-mawg-linux-${{ matrix.arch }}
+          mkdir -p dist/pkg
+          cp build/agh-for-mawg dist/pkg/agh-for-mawg
+          cp pack/openwrt/agh-for-mawg.init dist/pkg/agh-for-mawg.init
+          cp pack/keenetic/S99agh-for-mawg dist/pkg/S99agh-for-mawg
+          cp pack/keenetic/agh-for-mawg.conf.example dist/pkg/agh-for-mawg.conf.example
+          chmod 755 dist/pkg/agh-for-mawg dist/pkg/agh-for-mawg.init dist/pkg/S99agh-for-mawg
+          tar -czf "dist/agh-for-mawg-${VERSION}-linux-${{ matrix.arch }}.tar.gz" -C dist/pkg .
+          ls -lh dist/*.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: agh-for-mawg-linux-${{ matrix.arch }}
-          path: dist/*
+          path: dist/*.tar.gz
+          if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: cross
@@ -51,8 +58,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: agh-for-mawg-linux-*
           merge-multiple: true
-      - run: cd dist && sha256sum * > sha256sum.txt
+      - run: cd dist && sha256sum *.tar.gz > sha256sum.txt
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: |
+            dist/*.tar.gz
+            dist/sha256sum.txt
