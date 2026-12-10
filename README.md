@@ -14,7 +14,7 @@ Only A questions with A answer addresses are retained. AAAA, CNAME-only, PTR and
     make test
     build/agh-for-mawg -h
 
-GitHub Actions builds static binaries for amd64, 386, arm, arm64, mips, mipsle and riscv64 and publishes checksums on version tags. OpenWrt procd and Keenetic/Entware init examples are in pack/. Copy the binary to /usr/bin/agh-for-mawg (OpenWrt) or /opt/bin/agh-for-mawg (Entware), install the matching init script, and configure the AGH URL. Example AGH URL: http://192.168.1.2:3000/control/querylog?limit=1000.
+GitHub Actions builds static binaries for amd64, 386, arm, arm64, mips, mipsle and riscv64 and publishes checksums on version tags. OpenWrt procd and Keenetic/Entware init examples are in pack/. Copy the binary to /usr/bin/agh-for-mawg (OpenWrt) or /opt/bin/agh-for-mawg (Entware), install the matching init script with executable permissions (chmod 755), and configure the AGH URL. Start and enable the service; then in MAWG → System → AdGuard Home — DNS log, set http://127.0.0.1:8097 and enable matching. Example AGH URL: http://192.168.1.2:3000/control/querylog?limit=1000.
 
 The daemon currently supports plain HTTP AGH endpoints on a trusted LAN. AGH Basic credentials are supplied as base64 of username:password using -a. Do not expose the daemon API to WAN. The local API binds to 127.0.0.1:8097 by default.
 
