@@ -1,0 +1,22 @@
+#!/bin/sh
+DAEMON=/opt/bin/agh-for-mawg
+CONF=/opt/etc/agh-for-mawg.conf
+PID=/opt/var/run/agh-for-mawg.pid
+STATE=/opt/var/lib/agh-for-mawg/state.db
+
+read_conf() {
+    AGH_URL=""; AGH_AUTH=""; API_PORT=8097; INTERVAL=45; TTL=86400
+    [ -r "$CONF" ] && . "$CONF"
+    mkdir -p "$(dirname "$STATE")" "$(dirname "$PID")"
+}
+start() {
+    read_conf
+    [ -x "$DAEMON" ] || exit 1
+    if [ -n "$AGH_AUTH" ]; then
+        start-stop-daemon -S -b -m -p "$PID" -x "$DAEMON" -- -u "$AGH_URL" -a "$AGH_AUTH" -s "$STATE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL"
+    else
+        start-stop-daemon -S -b -m -p "$PID" -x "$DAEMON" -- -u "$AGH_URL" -s "$STATE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL"
+    fi
+}
+stop() { start-stop-daemon -K -p "$PID" -R TERM/10/KILL/2; rm -f "$PID"; }
+case "$1" in start) start;; stop) stop;; restart) stop; start;; *) echo "usage: $0 {start|stop|restart}"; exit 1;; esac
