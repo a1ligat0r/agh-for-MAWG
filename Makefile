@@ -13,6 +13,7 @@ build/agh-for-mawg: $(OBJ)
 %.o: %.c
 	$(CC) $(CFLAGS) $(WARN) -Isrc -DAGH_MAWG_VERSION='"$(VERSION)"' -c $< -o $@
 build/test_state: tests/test_state.c src/state.c
+	@mkdir -p build
 	$(CC) $(CFLAGS) $(WARN) -Isrc -o $@ $^
 
 test: all build/test_state
