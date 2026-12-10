@@ -23,7 +23,7 @@ jobs:
           - { arch: amd64, pkg: gcc, cc: gcc }
           - { arch: 386, pkg: gcc, cc: gcc }
           - { arch: arm64, pkg: gcc-aarch64-linux-gnu, cc: aarch64-linux-gnu-gcc }
-          - { arch: arm, pkg: gcc-arm-linux-gnueabihf, cc: arm-linux-gnueabihf-gcc }
+          - { arch: arm, pkg: gcc-arm-linux-gnueabi, cc: arm-linux-gnueabi-gcc }
           - { arch: mips, pkg: gcc-mips-linux-gnu, cc: mips-linux-gnu-gcc }
           - { arch: mipsle, pkg: gcc-mipsel-linux-gnu, cc: mipsel-linux-gnu-gcc }
           - { arch: riscv64, pkg: gcc-riscv64-linux-gnu, cc: riscv64-linux-gnu-gcc }
@@ -36,7 +36,7 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           make clean
-          make CFLAGS="-O2 -static" LDFLAGS="-static"
+          make CFLAGS="-O2 -static ${{ matrix.flags }}" LDFLAGS="-static"
           mkdir -p dist
           cp build/agh-for-mawg dist/agh-for-mawg-linux-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
