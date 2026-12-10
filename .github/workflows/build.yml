@@ -21,7 +21,7 @@ jobs:
       matrix:
         include:
           - { arch: amd64, pkg: gcc, cc: gcc }
-          - { arch: 386, pkg: gcc, cc: gcc }
+          - { arch: 386, pkg: gcc-multilib, cc: gcc, flags: "-m32" }
           - { arch: arm64, pkg: gcc-aarch64-linux-gnu, cc: aarch64-linux-gnu-gcc }
           - { arch: arm, pkg: gcc-arm-linux-gnueabi, cc: arm-linux-gnueabi-gcc }
           - { arch: mips, pkg: gcc-mips-linux-gnu, cc: mips-linux-gnu-gcc }
