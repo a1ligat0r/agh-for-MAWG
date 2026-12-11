@@ -44,8 +44,17 @@ int subnet_filter_replace(const char *text, state_db *db, const char *state_path
         if (!duplicate) next[count++] = item;
     }
     free(copy);
+    int changed = count != item_count;
+    if (!changed) {
+        for (size_t i = 0; i < count; i++) {
+            int found = 0;
+            for (size_t j = 0; j < item_count; j++) if (next[i].network == items[j].network && next[i].mask == items[j].mask) { found = 1; break; }
+            if (!found) { changed = 1; break; }
+        }
+    }
     memcpy(items, next, count * sizeof(*items));
     item_count = count;
+    int pruned = 0;
 
     for (size_t i = 0; i < db->count;) {
         struct in_addr addr;
@@ -53,11 +62,11 @@ int subnet_filter_replace(const char *text, state_db *db, const char *state_path
             uint32_t ip = ntohl(addr.s_addr);
             int excluded = 0;
             for (size_t j = 0; j < item_count; j++) if ((ip & items[j].mask) == items[j].network) { excluded = 1; break; }
-            if (excluded) { db->rows[i] = db->rows[--db->count]; db->seq++; continue; }
+            if (excluded) { db->rows[i] = db->rows[--db->count]; db->seq++; pruned = 1; continue; }
         }
         i++;
     }
-    return state_save(db, state_path);
+    return (changed || pruned) ? state_save(db, state_path) : 0;
 }
 
 int subnet_filter_match(const char *ip) {
