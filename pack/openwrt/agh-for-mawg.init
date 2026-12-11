@@ -5,7 +5,7 @@ USE_PROCD=1
 CONF=/etc/agh-for-mawg.conf
 
 start_service() {
-    AGH_URL="http://192.168.1.2:3000/control/querylog?limit=1000"
+    AGH_URL="http://192.168.1.2:3000"
     AGH_AUTH=""
     API_PORT=8097
     INTERVAL=45
