@@ -4,7 +4,7 @@ VERSION ?= dev
 WARN = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wshadow -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes -Wundef
 LDFLAGS ?=
 LDLIBS = -pthread
-SRC = src/main.c src/json.c src/state.c src/http.c
+SRC = src/main.c src/json.c src/state.c src/subnets.c src/http.c
 OBJ = $(SRC:.c=.o)
 all: build/agh-for-mawg
 build/agh-for-mawg: $(OBJ)
