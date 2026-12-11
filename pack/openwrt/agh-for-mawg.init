@@ -2,9 +2,12 @@
 START=95
 STOP=10
 USE_PROCD=1
+NAME=agh-for-mawg
+BIN=/usr/bin/agh-for-mawg
 CONF=/etc/agh-for-mawg.conf
 
 start_service() {
+    [ -x "$BIN" ] || return 1
     AGH_URL="http://192.168.1.2:3000"
     AGH_AUTH=""
     API_PORT=8097
@@ -12,12 +15,12 @@ start_service() {
     TTL=86400
     [ -r "$CONF" ] && . "$CONF"
     STATE_FILE="/var/lib/agh-for-mawg/state.db"
-    mkdir -p "$(dirname "$STATE_FILE")"
-    procd_open_instance
+    mkdir -p "$(dirname "$STATE_FILE")" || return 1
+    procd_open_instance "$NAME"
     if [ -n "$AGH_AUTH" ]; then
-        procd_set_param command /usr/bin/agh-for-mawg -u "$AGH_URL" -a "$AGH_AUTH" -s "$STATE_FILE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL"
+        procd_set_param command "$BIN" -u "$AGH_URL" -a "$AGH_AUTH" -s "$STATE_FILE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL"
     else
-        procd_set_param command /usr/bin/agh-for-mawg -u "$AGH_URL" -s "$STATE_FILE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL"
+        procd_set_param command "$BIN" -u "$AGH_URL" -s "$STATE_FILE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL"
     fi
     procd_set_param respawn 3600 5 5
     procd_set_param stdout 1
