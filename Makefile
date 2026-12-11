@@ -12,13 +12,18 @@ build/agh-for-mawg: $(OBJ)
 	$(CC) $(CFLAGS) $(WARN) -DAGH_MAWG_VERSION='"$(VERSION)"' $(LDFLAGS) -o $@ $(OBJ) $(LDLIBS)
 %.o: %.c
 	$(CC) $(CFLAGS) $(WARN) -Isrc -DAGH_MAWG_VERSION='"$(VERSION)"' -c $< -o $@
+build/test_json: tests/test_json.c src/json.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(WARN) -Isrc -o $@ $^
+
 build/test_state: tests/test_state.c src/state.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(WARN) -Isrc -o $@ $^
 
-test: all build/test_state
+test: all build/test_state build/test_json
 	sh ./tests/smoke.sh
 	./build/test_state
+	./build/test_json
 clean:
 	rm -f $(OBJ)
 	rm -rf build
