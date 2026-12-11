@@ -5,14 +5,14 @@
 #include <string.h>
 
 int main(void) {
-    const char *escaped = "{\"s\":\"tail\\\\\\\\\",\"x\":1}";
+    /* The JSON value ends in one literal backslash (encoded as two). */
+    const char *escaped = "{\"s\":\"tail\\\\\",\"x\":1}";
     jt_token tokens[16];
     int n = jt_parse(escaped, tokens, 16);
     assert(n > 0);
     int value = jt_object_get(escaped, tokens, n, 0, "x");
     assert(value >= 0 && jt_eq(escaped, tokens, value, "1"));
 
-    /* A quote preceded by an escaped backslash still closes the JSON string. */
     char copied[32];
     value = jt_object_get(escaped, tokens, n, 0, "s");
     assert(value >= 0);
@@ -30,7 +30,7 @@ int main(void) {
     int name = jt_object_get(nested, tokens, n, question, "name");
     assert(name >= 0 && jt_eq(nested, tokens, name, "example.org"));
 
-    /* Regression: real querylog pages can exceed the old 50,000-token cap. */
+    /* Regression: querylog pages can exceed the old 50,000-token cap. */
     const size_t count = 60000;
     size_t cap_bytes = count * 2 + 3;
     char *large = malloc(cap_bytes);
