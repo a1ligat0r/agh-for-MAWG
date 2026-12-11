@@ -1,5 +1,5 @@
 # AdGuard Home query log endpoint (reachable from the router)
-AGH_URL='http://192.168.1.2:3000/control/querylog?limit=1000'
+AGH_URL='http://192.168.1.2:3000'
 # Base64(username:password); leave empty when AGH API auth is disabled
 AGH_AUTH=''
 API_PORT=8097
