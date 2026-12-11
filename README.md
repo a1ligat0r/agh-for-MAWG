@@ -23,8 +23,9 @@ The daemon currently supports plain HTTP AGH endpoints on a trusted LAN. AGH Bas
 - GET /healthz
 - GET /api/v1/version
 - GET /api/v1/stats
+- PUT /api/v1/exclude-subnets (text/plain, one IPv4 CIDR per line; MAWG syncs enabled MagiTrickle subnet rules)
 - GET /api/v1/dump?family=4&since=N&epoch=N
 
-Dump fields match MAWG's SNIQ dump contract. full=true is always returned, so MAWG can rebuild its in-memory view after restart. Persisted state survives daemon and MAWG restarts.
+Dump fields match MAWG's SNIQ dump contract. full=true is always returned, so MAWG can rebuild its in-memory view after restart. Persisted state survives daemon and MAWG restarts. The subnet exclusion endpoint replaces the in-memory CIDR set and immediately removes matching rows from the persisted table; future A answers in those ranges are ignored before insertion. Re-sending an unchanged set does not rewrite the state file. The endpoint is intended for MAWG on loopback only.
 
 AGH query-log history is finite and can be cleared or rotated. The daemon treats it as an input window, not as its database: once a pair is committed to the local state file it remains available until its own TTL expires. If the AGH log is cleared, polling continues against the current log and retained observations are unaffected. On first start it pages backwards through up to eight query-log pages (using AGH's oldest timestamp cursor) or until the 2048-pair cache is full. Later it polls the newest page every interval and deduplicates locally; set AGH query-log retention/page size large enough for peak traffic.
