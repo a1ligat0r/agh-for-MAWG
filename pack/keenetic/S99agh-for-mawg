@@ -5,7 +5,7 @@ PID=/opt/var/run/agh-for-mawg.pid
 STATE=/opt/var/lib/agh-for-mawg/state.db
 
 read_conf() {
-    AGH_URL="http://192.168.1.2:3000/control/querylog?limit=1000"; AGH_AUTH=""; API_PORT=8097; INTERVAL=45; TTL=86400
+    AGH_URL="http://192.168.1.2:3000"; AGH_AUTH=""; API_PORT=8097; INTERVAL=45; TTL=86400
     [ -r "$CONF" ] && . "$CONF"
     mkdir -p "$(dirname "$STATE")" "$(dirname "$PID")"
 }
