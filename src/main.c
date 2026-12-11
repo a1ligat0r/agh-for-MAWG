@@ -18,7 +18,7 @@
 #define BODY_MAX (2*1024*1024)
 #define DUMP_MAX (1024*1024)
 static state_db db;static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
-static char agh_url[512]="http://127.0.0.1:3000/control/querylog?limit=1000",agh_auth[256]="",state_path[256]="/var/lib/agh-for-mawg/state.db";
+static char agh_url[512]="http://127.0.0.1:3000",agh_auth[256]="",state_path[256]="/var/lib/agh-for-mawg/state.db";
 static int interval=45,ttl=86400,api_port=8097,verbose=0;static volatile sig_atomic_t running=1;
 static void stop(int sig){(void)sig;running=0;}
 static int valid_ipv4(const char*s){struct in_addr a;return inet_pton(AF_INET,s,&a)==1;}
