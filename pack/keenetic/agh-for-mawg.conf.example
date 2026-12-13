@@ -5,3 +5,6 @@ AGH_AUTH=''
 API_PORT=8097
 INTERVAL=45
 TTL=86400
+# Seconds between state-file writes (flash wear); the file is rewritten only when the table changed.
+# 0 = only on shutdown.
+SAVE_INTERVAL=900

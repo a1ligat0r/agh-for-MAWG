@@ -19,5 +19,9 @@ typedef struct {
 } state_db;
 int state_load(state_db *db, const char *path);
 int state_save(const state_db *db, const char *path);
-int state_observe(state_db *db, const char *domain, const char *ip, int64_t seen, int ttl);
+/* Remember a (domain, ip) pair seen at `seen`. Returns 1 when a new row was added.
+ * seq moves only on a new row or when last-seen advances by STATE_REFRESH_SEC or more.
+ * When the table is full the oldest row is evicted, unless the new pair is older than all. */
+#define STATE_REFRESH_SEC 300
+int state_observe(state_db *db, const char *domain, const char *ip, int64_t seen);
 #endif

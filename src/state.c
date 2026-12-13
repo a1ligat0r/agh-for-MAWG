@@ -60,14 +60,15 @@ int state_save(const state_db *db, const char *path) {
   }
   return 0;
 }
-int state_observe(state_db *db, const char *domain, const char *ip, int64_t seen, int ttl) {
+int state_observe(state_db *db, const char *domain, const char *ip, int64_t seen) {
   if (!domain || !ip || !*domain || !*ip)
     return 0;
   for (size_t i = 0; i < db->count; i++)
     if (!strcmp(db->rows[i].domain, domain) && !strcmp(db->rows[i].ip, ip)) {
       if (seen > db->rows[i].seen) {
+        if (seen - db->rows[i].seen >= STATE_REFRESH_SEC)
+          db->seq++;
         db->rows[i].seen = seen;
-        db->seq++;
       }
       return 0;
     }
@@ -76,9 +77,10 @@ int state_observe(state_db *db, const char *domain, const char *ip, int64_t seen
     for (size_t i = 1; i < db->count; i++)
       if (db->rows[i].seen < db->rows[oldest].seen)
         oldest = i;
-    if (db->rows[oldest].seen > time(NULL) - ttl)
-      return 0;
+    if (seen <= db->rows[oldest].seen)
+      return 0; /* the new pair is older than everything we hold */
     db->rows[oldest] = db->rows[--db->count];
+    db->seq++;
   }
   observation *o = &db->rows[db->count++];
   snprintf(o->domain, sizeof(o->domain), "%s", domain);

@@ -2,149 +2,84 @@
 #include "json.h"
 #include "state.h"
 #include "http.h"
+#include "querylog.h"
 #include "subnets.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
+#include <errno.h>
 #include <signal.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <arpa/inet.h>
-#include <limits.h>
 #ifndef AGH_MAWG_VERSION
 #define AGH_MAWG_VERSION "dev"
 #endif
 #define BODY_MAX (2 * 1024 * 1024)
 #define DUMP_MAX (1024 * 1024)
+#define MAX_PAGES 8
+#define FIRST_PAGE_KNOWN 200
 static state_db db;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char agh_url[512] = "http://127.0.0.1:3000", agh_auth[256] = "",
             state_path[256] = "/var/lib/agh-for-mawg/state.db";
-static int interval = 45, ttl = 86400, api_port = 8097, verbose = 0;
+static int interval = 45, ttl = 86400, api_port = 8097, save_interval = 900, verbose = 0;
 static volatile sig_atomic_t running = 1;
 static unsigned long long poll_attempts = 0, poll_ok = 0, poll_entries = 0, a_questions = 0,
-                          a_answers = 0, accepted_observations = 0;
+                          a_answers = 0, accepted_observations = 0, skipped_blocked = 0,
+                          skipped_reserved = 0, skipped_stale = 0, bad_entries = 0;
 static int64_t last_poll = 0;
+static size_t stat_names = 0, stat_addresses = 0;
+static uint64_t saved_seq = 0;
+static int64_t last_save = 0;
 static char poll_error[256] = "ожидается первый опрос";
+
 static void stop(int sig) {
   (void)sig;
   running = 0;
 }
-static int valid_ipv4(const char *s) {
-  struct in_addr a;
-  return inet_pton(AF_INET, s, &a) == 1;
-}
-static int getval(const char *j, const jt_token *t, int n, int obj, const char *k, char *out,
-                  size_t cap) {
-  int x = jt_object_get(j, t, n, obj, k);
-  return x < 0 ? -1 : jt_copy(j, t, x, out, cap);
-}
-static int64_t parse_time(const char *s) {
-  struct tm tm = {0};
-  char *end = strptime(s, "%Y-%m-%dT%H:%M:%S", &tm);
-  if (!end)
-    return (int64_t)time(NULL);
-  if (*end == '.') {
-    end++;
-    while (*end >= '0' && *end <= '9')
-      end++;
-  }
-  long offset = 0;
-  if (*end == '+' || *end == '-') {
-    int sign = *end == '+' ? 1 : -1;
-    int hh = 0, mm = 0;
-    if (sscanf(end + 1, "%2d:%2d", &hh, &mm) == 2)
-      offset = sign * (hh * 3600 + mm * 60);
-  }
-  return (int64_t)timegm(&tm) - offset;
-}
-static int process_querylog(const char *j, char *oldest, size_t oldest_cap) {
-  if (oldest && oldest_cap)
-    oldest[0] = 0;
-  size_t len = strlen(j);
-  if (len > (size_t)(INT_MAX - 2) * 2)
-    return -1;
-  int cap = (int)(len / 2 + 2);
-  jt_token *t = calloc((size_t)cap, sizeof(*t));
-  if (!t)
-    return -1;
-  int n = jt_parse(j, t, cap);
-  if (n < 1) {
-    free(t);
-    return -1;
-  }
-  int old = jt_object_get(j, t, n, 0, "oldest");
-  if (old >= 0 && oldest && oldest_cap)
-    jt_copy(j, t, old, oldest, oldest_cap);
-  int arr = jt_object_get(j, t, n, 0, "data");
-  if (arr < 0)
-    arr = jt_object_get(j, t, n, 0, "entries");
-  if (arr < 0) {
-    free(t);
-    return -2;
-  }
-  unsigned long long entries = 0, questions = 0, answers = 0, accepted = 0;
-  int i = arr + 1;
-  while (i < n && t[i].parent == arr) {
-    entries++;
-    int q = jt_object_get(j, t, n, i, "question"), name = -1, typ = -1;
-    if (q >= 0) {
-      name = jt_object_get(j, t, n, q, "name");
-      if (name < 0)
-        name = jt_object_get(j, t, n, q, "host");
-      typ = jt_object_get(j, t, n, q, "type");
-    }
-    char domain[256] = "", type[32] = "", ts[64] = "";
-    if (name >= 0)
-      jt_copy(j, t, name, domain, sizeof(domain));
-    if (typ >= 0)
-      jt_copy(j, t, typ, type, sizeof(type));
-    int64_t seen =
-        (getval(j, t, n, i, "time", ts, sizeof(ts)) == 0) ? parse_time(ts) : (int64_t)time(NULL);
-    pthread_mutex_lock(&lock);
-    if (seen > db.cursor)
-      db.cursor = seen;
-    pthread_mutex_unlock(&lock);
-    int ans = jt_object_get(j, t, n, i, "answer");
-    if (!strcmp(type, "A")) {
-      questions++;
-      if (ans >= 0) {
-        int a = ans + 1;
-        while (a < n && t[a].parent == ans) {
-          char at[32] = "", ip[64] = "";
-          int ai = jt_object_get(j, t, n, a, "type"), av = jt_object_get(j, t, n, a, "value");
-          if (ai >= 0)
-            jt_copy(j, t, ai, at, sizeof(at));
-          if (av >= 0)
-            jt_copy(j, t, av, ip, sizeof(ip));
-          if (!strcmp(at, "A"))
-            answers++;
-          if (!strcmp(at, "A") && valid_ipv4(ip) && domain[0]) {
-            pthread_mutex_lock(&lock);
-            if (!subnet_filter_match(ip)) {
-              state_observe(&db, domain, ip, seen, ttl);
-              accepted++;
-            }
-            pthread_mutex_unlock(&lock);
-          }
-          a = jt_skip(t, n, a);
-        }
-      }
-    }
-    i = jt_skip(t, n, i);
-  }
+
+static void set_poll_error(const char *msg) {
   pthread_mutex_lock(&lock);
-  poll_entries += entries;
-  a_questions += questions;
-  a_answers += answers;
-  accepted_observations += accepted;
+  snprintf(poll_error, sizeof(poll_error), "%s", msg);
   pthread_mutex_unlock(&lock);
-  free(t);
-  return (int)entries;
 }
+
+/* Persist the table only when it changed and not more often than save_interval (flash wear);
+ * force is used on shutdown. */
+static void maybe_save(int force) {
+  pthread_mutex_lock(&lock);
+  int64_t now = (int64_t)time(NULL);
+  if (db.seq != saved_seq &&
+      (force || (save_interval > 0 && now - last_save >= save_interval)) &&
+      state_save(&db, state_path) == 0) {
+    saved_seq = db.seq;
+    last_save = now;
+  }
+  pthread_mutex_unlock(&lock);
+}
+
+static int cmp_str(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static size_t distinct(const char **v, size_t n) {
+  if (!n)
+    return 0;
+  qsort(v, n, sizeof(*v), cmp_str);
+  size_t d = 1;
+  for (size_t i = 1; i < n; i++)
+    if (strcmp(v[i], v[i - 1]))
+      d++;
+  return d;
+}
+
+/* Expire old rows and refresh the cached table counters (O(n log n), once per poll). */
 static void expire_rows(void) {
   int64_t cut = (int64_t)time(NULL) - ttl;
   pthread_mutex_lock(&lock);
@@ -155,69 +90,140 @@ static void expire_rows(void) {
     } else
       i++;
   }
-  state_save(&db, state_path);
+  const char **names = malloc(sizeof(*names) * (db.count + 1));
+  const char **addrs = malloc(sizeof(*addrs) * (db.count + 1));
+  if (names && addrs) {
+    for (size_t i = 0; i < db.count; i++) {
+      names[i] = db.rows[i].domain;
+      addrs[i] = db.rows[i].ip;
+    }
+    stat_names = distinct(names, db.count);
+    stat_addresses = distinct(addrs, db.count);
+  }
   pthread_mutex_unlock(&lock);
+  free(names);
+  free(addrs);
 }
+
+static void url_encode_cursor(const char *in, char *out, size_t cap) {
+  size_t k = 0;
+  for (size_t j = 0; in[j] && k + 4 < cap; j++) {
+    if (in[j] == '+') {
+      memcpy(out + k, "%2B", 3);
+      k += 3;
+    } else
+      out[k++] = in[j];
+  }
+  out[k] = 0;
+}
+
+static void describe_http_error(int rc, int status) {
+  char m[256];
+  switch (rc) {
+  case HTTP_E_CONNECT:
+    snprintf(m, sizeof(m), "cannot connect to AdGuard Home: check the address and port");
+    break;
+  case HTTP_E_SCHEME:
+    snprintf(m, sizeof(m), "unsupported AdGuard Home URL: only plain http:// is supported");
+    break;
+  case HTTP_E_IO:
+    snprintf(m, sizeof(m), "AdGuard Home did not answer in time or the connection broke");
+    break;
+  case HTTP_E_TOOBIG:
+    snprintf(m, sizeof(m), "querylog response is larger than %d MiB", BODY_MAX / (1024 * 1024));
+    break;
+  case HTTP_E_BAD:
+    snprintf(m, sizeof(m), "the server did not return an HTTP response");
+    break;
+  case HTTP_E_STATUS:
+    if (status == 401 || status == 403)
+      snprintf(m, sizeof(m), "AdGuard Home rejected the login/password (HTTP %d)", status);
+    else
+      snprintf(m, sizeof(m), "AdGuard Home answered HTTP %d", status);
+    break;
+  default:
+    snprintf(m, sizeof(m), "querylog request failed (%d)", rc);
+  }
+  set_poll_error(m);
+}
+
+/* One poll: read the log backwards from the newest page until entries we already know (cursor),
+ * the TTL horizon or MAX_PAGES. Returns 0 on success; on failure poll_error is set and the
+ * table is left as it was. */
+static int poll_once(char *buf) {
+  pthread_mutex_lock(&lock);
+  int64_t cursor0 = db.cursor;
+  poll_attempts++;
+  last_poll = (int64_t)time(NULL);
+  pthread_mutex_unlock(&lock);
+  int64_t now = (int64_t)time(NULL), horizon = now - ttl, newest = cursor0;
+  char older[96] = "";
+  for (int page = 0; page < MAX_PAGES && running; page++) {
+    char url[1024];
+    /* Once we know where we stopped last time, a small first page is enough in the quiet case;
+     * a busy interval simply continues with full pages. */
+    int limit = (page == 0 && cursor0) ? FIRST_PAGE_KNOWN : 1000;
+    if (older[0]) {
+      char enc[128];
+      url_encode_cursor(older, enc, sizeof(enc));
+      snprintf(url, sizeof(url), "%s/control/querylog?limit=%d&older_than=%s", agh_url, limit,
+               enc);
+    } else
+      snprintf(url, sizeof(url), "%s/control/querylog?limit=%d", agh_url, limit);
+    int status = 0, rc = http_get(url, agh_auth, buf, BODY_MAX, &status);
+    if (rc != HTTP_OK) {
+      describe_http_error(rc, status);
+      return -1;
+    }
+    char oldest_raw[96];
+    ql_stats st;
+    memset(&st, 0, sizeof(st));
+    int n = ql_process(buf, &db, &lock, ttl, now, oldest_raw, sizeof(oldest_raw), &st);
+    if (n == -2) {
+      set_poll_error("the response has no data/entries: this is not an AdGuard Home query log");
+      return -1;
+    }
+    if (n < 0) {
+      set_poll_error("querylog JSON parse failed");
+      return -1;
+    }
+    pthread_mutex_lock(&lock);
+    poll_entries += st.entries;
+    a_questions += st.questions;
+    a_answers += st.answers;
+    accepted_observations += st.accepted;
+    skipped_blocked += st.blocked;
+    skipped_reserved += st.reserved;
+    skipped_stale += st.stale;
+    bad_entries += st.bad;
+    pthread_mutex_unlock(&lock);
+    if (st.newest > newest)
+      newest = st.newest;
+    if (n == 0 || !st.oldest || st.oldest < horizon || (cursor0 && st.oldest <= cursor0) ||
+        !oldest_raw[0] || !strcmp(oldest_raw, older))
+      break;
+    snprintf(older, sizeof(older), "%s", oldest_raw);
+  }
+  pthread_mutex_lock(&lock);
+  if (newest > db.cursor)
+    db.cursor = newest;
+  poll_ok++;
+  poll_error[0] = 0;
+  pthread_mutex_unlock(&lock);
+  return 0;
+}
+
 static void *poller(void *unused) {
   (void)unused;
   char *buf = malloc(BODY_MAX);
   if (!buf)
     return NULL;
   while (running) {
-    pthread_mutex_lock(&lock);
-    int initial = (db.cursor == 0 && db.count == 0);
-    pthread_mutex_unlock(&lock);
-    char page_url[1024], oldest[96] = "";
-    snprintf(page_url, sizeof(page_url), "%s/control/querylog?limit=1000", agh_url);
-    pthread_mutex_lock(&lock);
-    poll_attempts++;
-    last_poll = (int64_t)time(NULL);
-    pthread_mutex_unlock(&lock);
-    int parsed = -1;
-    if (http_get(page_url, agh_auth, buf, BODY_MAX) == 0) {
-      parsed = process_querylog(buf, oldest, sizeof(oldest));
-      // Initial backfill must stay on the query-log endpoint.
-      for (int page = 1; initial && page < 8 && oldest[0] && running && parsed >= 0; page++) {
-        char encoded[128];
-        size_t k = 0;
-        for (size_t j = 0; oldest[j] && k + 4 < sizeof(encoded); j++) {
-          if (oldest[j] == '+') {
-            memcpy(encoded + k, "%2B", 3);
-            k += 3;
-          } else
-            encoded[k++] = oldest[j];
-        }
-        encoded[k] = 0;
-        snprintf(page_url, sizeof(page_url), "%s/control/querylog?limit=1000&older_than=%s",
-                 agh_url, encoded);
-        if (http_get(page_url, agh_auth, buf, BODY_MAX) != 0) {
-          parsed = -3;
-          break;
-        }
-        parsed = process_querylog(buf, oldest, sizeof(oldest));
-        pthread_mutex_lock(&lock);
-        int full = db.count >= STATE_MAX;
-        pthread_mutex_unlock(&lock);
-        if (full)
-          break;
-      }
-    } else
-      parsed = -3;
-    pthread_mutex_lock(&lock);
-    if (parsed >= 0) {
-      poll_ok++;
-      poll_error[0] = 0;
-    } else if (parsed == -2)
-      snprintf(poll_error, sizeof(poll_error), "querylog JSON has no data/entries");
-    else if (parsed == -1)
-      snprintf(poll_error, sizeof(poll_error), "querylog JSON parse failed");
-    else
-      snprintf(poll_error, sizeof(poll_error),
-               "querylog request failed: network, HTTP or authorization");
-    pthread_mutex_unlock(&lock);
-    if (parsed < 0 && verbose)
-      fprintf(stderr, "AGH poll failed (%d); retained state unchanged\n", parsed);
+    int rc = poll_once(buf);
+    if (rc < 0 && verbose)
+      fprintf(stderr, "AGH poll failed: %s; retained state unchanged\n", poll_error);
     expire_rows();
+    maybe_save(0);
     for (int i = 0; i < interval && running; i++)
       sleep(1);
   }
@@ -226,7 +232,7 @@ static void *poller(void *unused) {
 }
 static int write_all(int fd, const char *p, size_t n) {
   while (n) {
-    ssize_t w = write(fd, p, n);
+    ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
     if (w < 0)
       return -1;
     p += w;
@@ -251,6 +257,9 @@ static void reply(int fd, int code, const char *type, const char *body) {
   }
 }
 static void serve_client(int fd) {
+  struct timeval tv = {.tv_sec = 2, .tv_usec = 0}; /* a silent client must not freeze the API */
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
   const size_t cap = 65536 + 4096;
   char *req = malloc(cap);
   if (!req)
@@ -322,39 +331,29 @@ static void serve_client(int fd) {
     return;
   }
   if (!strcmp(method, "GET") && !strcmp(path, "/api/v1/stats")) {
-    char b[1024];
-    size_t names = 0, addresses = 0;
+    char b[1536];
     pthread_mutex_lock(&lock);
-    for (size_t i = 0; i < db.count; i++) {
-      int sn = 0, si = 0;
-      for (size_t j = 0; j < i; j++) {
-        if (!strcmp(db.rows[i].domain, db.rows[j].domain))
-          sn = 1;
-        if (!strcmp(db.rows[i].ip, db.rows[j].ip))
-          si = 1;
-      }
-      if (!sn)
-        names++;
-      if (!si)
-        addresses++;
-    }
     size_t memory = 0;
     for (size_t i = 0; i < db.count; i++)
       memory += sizeof(observation) + strlen(db.rows[i].domain) + 1 + strlen(db.rows[i].ip) + 1;
     snprintf(b, sizeof(b),
              "{\"version\":\"%s\",\"observations\":%llu,\"poll_attempts\":%llu,\"poll_ok\":%llu,"
-             "\"poll_entries\":%llu,\"a_questions\":%llu,\"a_answers\":%llu,\"accepted_"
-             "observations\":%llu,\"last_poll\":%lld,\"poll_error\":\"%s\",\"table\":{\"names\":%"
-             "zu,\"addresses\":%zu,\"memory\":%zu},\"excluded_subnets\":%zu}",
+             "\"poll_entries\":%llu,\"a_questions\":%llu,\"a_answers\":%llu,"
+             "\"accepted_observations\":%llu,\"skipped_blocked\":%llu,"
+             "\"skipped_reserved\":%llu,\"skipped_stale\":%llu,\"bad_entries\":%llu,"
+             "\"last_poll\":%lld,\"poll_error\":\"%s\",\"table\":{\"names\":%zu,"
+             "\"addresses\":%zu,\"memory\":%zu},\"excluded_subnets\":%zu}",
              AGH_MAWG_VERSION, (unsigned long long)db.seq, poll_attempts, poll_ok, poll_entries,
-             a_questions, a_answers, accepted_observations, (long long)last_poll, poll_error, names,
-             addresses, memory, subnet_filter_count());
+             a_questions, a_answers, accepted_observations, skipped_blocked, skipped_reserved,
+             skipped_stale, bad_entries, (long long)last_poll, poll_error, stat_names,
+             stat_addresses, memory, subnet_filter_count());
     pthread_mutex_unlock(&lock);
     reply(fd, 200, "application/json", b);
     free(req);
     return;
   }
-  if (!strcmp(method, "GET") && !strncmp(path, "/api/v1/dump", 12)) {
+  if (!strcmp(method, "GET") && !strncmp(path, "/api/v1/dump", 12) &&
+      (path[12] == 0 || path[12] == '?')) {
     char *b = malloc(DUMP_MAX);
     if (!b) {
       reply(fd, 500, "text/plain", "oom");
@@ -414,16 +413,31 @@ int main(int argc, char **argv) {
       interval = atoi(argv[++i]);
     else if (!strcmp(argv[i], "-t") && i + 1 < argc)
       ttl = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "-W") && i + 1 < argc)
+      save_interval = atoi(argv[++i]);
     else if (!strcmp(argv[i], "-v"))
       verbose = 1;
     else if (!strcmp(argv[i], "-V")) {
       puts(AGH_MAWG_VERSION);
       return 0;
     } else if (!strcmp(argv[i], "-h")) {
-      puts("agh-for-mawg -u http://AGH:3000 -a BASE64_USER_COLON_PASS -s "
-           "/var/lib/agh-for-mawg/state.db -p 8097 -i 45 -t 86400");
+      puts("agh-for-mawg -u http://AGH:3000 -s /var/lib/agh-for-mawg/state.db -p 8097 -i 45 "
+           "-t 86400 -W 900\n"
+           "  credentials: environment variable AGH_MAWG_AUTH=BASE64(user:pass)\n"
+           "  (-a BASE64 also works but is visible in the process list)\n"
+           "  -i poll interval, 30..600 s; -t pair TTL, s; -W state save interval, s "
+           "(0 = only on exit)");
       return 0;
     }
+  }
+  if (!agh_auth[0]) {
+    const char *e = getenv("AGH_MAWG_AUTH");
+    if (e)
+      snprintf(agh_auth, sizeof(agh_auth), "%s", e);
+  }
+  if (api_port < 1 || api_port > 65535) {
+    fprintf(stderr, "invalid -p port\n");
+    return 2;
   }
   char *url_host = strstr(agh_url, "://");
   if (url_host) {
@@ -433,10 +447,12 @@ int main(int argc, char **argv) {
   }
   if (interval < 30)
     interval = 30;
-  if (interval > 60)
-    interval = 60;
+  if (interval > 600)
+    interval = 600;
   if (ttl < 60)
     ttl = 60;
+  if (save_interval < 0)
+    save_interval = 0;
   char dir[256];
   snprintf(dir, sizeof(dir), "%s", state_path);
   char *slash = strrchr(dir, '/');
@@ -445,10 +461,19 @@ int main(int argc, char **argv) {
     mkdir(dir, 0700);
   }
   state_load(&db, state_path);
+  saved_seq = db.seq;
+  last_save = (int64_t)time(NULL);
   if (subnet_filter_load(&db, state_path) != 0 && verbose)
     fprintf(stderr, "subnet filter load failed; waiting for MAWG sync\n");
-  signal(SIGINT, stop);
-  signal(SIGTERM, stop);
+  /* No SA_RESTART: a signal must interrupt blocking calls. SIGPIPE from a client that hung up
+   * must never kill the daemon. */
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = stop;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGINT, &sa, NULL);
+  sigaction(SIGTERM, &sa, NULL);
+  signal(SIGPIPE, SIG_IGN);
   pthread_t th;
   if (pthread_create(&th, NULL, poller, NULL)) {
     perror("pthread_create");
@@ -462,16 +487,25 @@ int main(int argc, char **argv) {
     return 1;
   }
   while (running) {
-    int fd = accept(srv, NULL, NULL);
-    if (fd < 0)
+    /* poll() with a timeout: the loop notices `running` even if the signal landed in another
+     * thread, and a failing accept() cannot spin the CPU */
+    struct pollfd pfd = {.fd = srv, .events = POLLIN};
+    int pr = poll(&pfd, 1, 1000);
+    if (pr <= 0)
       continue;
+    int fd = accept(srv, NULL, NULL);
+    if (fd < 0) {
+      /* a client that already hung up (ECONNABORTED) is normal; back off only when the process
+       * is out of descriptors or memory, so the loop cannot spin */
+      if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM)
+        usleep(100000);
+      continue;
+    }
     serve_client(fd);
     close(fd);
   }
   close(srv);
   pthread_join(th, NULL);
-  pthread_mutex_lock(&lock);
-  state_save(&db, state_path);
-  pthread_mutex_unlock(&lock);
+  maybe_save(1);
   return 0;
 }

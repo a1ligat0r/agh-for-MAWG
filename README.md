@@ -2,30 +2,49 @@
 
 C11 companion daemon for AdGuard Home. It polls the AGH query log over the LAN and exposes an SNIQ-compatible read-only API for MAWG. It does not change client DNS settings, AGH upstreams, or router DNS.
 
+> MAWG builds with the built-in AdGuard Home source (mawg branch `feat/agh-inproc`) read the query log themselves, keep the table in RAM and do not need this daemon. It remains useful as a standalone collector and for MAWG builds that still expect the SNIQ-style API.
+
 ## Data flow
 
-LAN clients -> AdGuard Home; this daemon reads /control/querylog on a timer and maintains a bounded persistent cache of IPv4 A-answer observations. MAWG polls /api/v1/dump?family=4&since=N&epoch=N and applies its own MagiTrickle domain matchers. SNIQ can remain enabled as a second independent source; MAWG stores AGH-derived subnet rules with the distinct rule name `agh`, so neither source removes the other's rules.
+LAN clients -> AdGuard Home; this daemon reads /control/querylog on a timer and maintains a bounded cache of IPv4 A-answer observations. MAWG polls /api/v1/dump?family=4&since=N&epoch=N and applies its own MagiTrickle domain matchers. SNIQ can remain enabled as a second independent source; MAWG stores AGH-derived subnet rules with the distinct rule name `agh`.
 
-Only A questions with A answer addresses are retained. AAAA, CNAME-only, PTR and other record types are ignored. Duplicate domain/IP pairs refresh last-seen. The cache is capped at 2048 pairs; when full, an expired oldest entry is evicted. TTL defaults to 24h. State is written using temp-file + fsync + rename; a query-log reset does not clear this file or reset the daemon epoch.
+What is kept: A questions with A answers, nothing else (AAAA, CNAME-only, PTR... are ignored). What is not:
+
+- answers AGH itself blocked or rewrote (`reason` Filtered*/Rewrite*: 0.0.0.0, safe search, hosts rewrites);
+- non-public addresses: 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/4 and above;
+- entries older than the TTL (default 24h), and entries without a parsable timestamp.
+
+The last-seen stamp of a pair is **the timestamp of the log entry**, never the poll time, so TTL and age-out follow the real last query. Duplicate pairs refresh last-seen; `seq` moves only for a new pair or a refresh of 5 minutes or more. The cache is capped at 2048 pairs; when full, the **oldest** pair is evicted for a newer one.
+
+## Polling
+
+Every interval (`-i`, 30..600 s, default 45) the daemon reads the log backwards, newest page first, until it reaches entries it has already seen (the cursor), the TTL horizon, or 8 pages. A traffic burst between two polls is therefore not lost. In the quiet case a small first page (200 entries) is requested. The first start pages back up to 8 pages of 1000 entries.
+
+Failures are reported with a specific message in `poll_error` (cannot connect, timeout, wrong login/password, HTTP status, response too large, not a query log, https is not supported) and leave the table untouched.
+
+## State file
+
+The table is written with temp-file + fsync + rename, only when it changed and not more often than `-W` seconds (default 900; 0 = only on shutdown), plus once on SIGTERM/SIGINT. A query-log reset does not clear it. Keep the file on tmpfs (`/var` on OpenWrt) if flash wear matters.
 
 ## Build and install
 
     make
-    make test
+    make test                 # unit tests + smoke
+    make EXTRA=-Werror test   # what CI runs
     build/agh-for-mawg -h
 
-GitHub Actions builds static binaries for amd64, 386, arm, arm64, mips, mipsle and riscv64 and publishes checksums on version tags. OpenWrt procd and Keenetic/Entware init examples are in pack/. MAWG can install or update the collector directly from GitHub Releases, or from the per-architecture tar.gz archive uploaded in System → AdGuard Home. The archives contain the binary and both service scripts. The panel writes `/etc/agh-for-mawg.conf` on OpenWrt or `/opt/etc/agh-for-mawg.conf` on Keenetic and manages service start/stop/uninstall. Configure the AdGuard Home query-log URL and optional username/password in the AGH card; credentials are stored as Basic-auth material for the collector and are not sent to the collector API. The local collector API defaults to `http://127.0.0.1:8097`. Example AGH URL: http://192.168.1.2:3000/control/querylog?limit=1000.
+GitHub Actions builds static binaries for amd64, 386, arm, arm64, mips, mipsle and riscv64 and publishes checksums. The mips/mipsle binaries are built hard-float (glibc cross toolchains); on FPU-less SoCs (MT7620/MT7628) build with a soft-float toolchain instead. OpenWrt procd and Keenetic/Entware init examples are in pack/; both read a shell-style `agh-for-mawg.conf` (see pack/keenetic/agh-for-mawg.conf.example).
 
-The daemon currently supports plain HTTP AGH endpoints on a trusted LAN. AGH Basic credentials are supplied to the daemon as base64 of username:password using -a; MAWG writes this value into the service configuration when credentials are entered in the panel. Do not expose the daemon API to WAN. The local API binds to 127.0.0.1:8097 by default.
+The daemon supports plain `http://` AGH endpoints on a trusted LAN. Credentials are base64 of `username:password`, passed in the environment variable `AGH_MAWG_AUTH` (the init scripts do this); `-a` still works but is visible in the process list. The API binds to 127.0.0.1 (`-p`, default 8097); do not expose it to WAN.
 
 ## API
 
 - GET /healthz
 - GET /api/v1/version
-- GET /api/v1/stats
-- PUT /api/v1/exclude-subnets (text/plain, one IPv4 CIDR per line; MAWG syncs enabled MagiTrickle subnet rules)
+- GET /api/v1/stats - poll counters (`poll_ok`, `poll_error`, `skipped_blocked`, `skipped_reserved`, `skipped_stale`, `bad_entries`...) and table size
+- PUT /api/v1/exclude-subnets (text/plain, one IPv4 CIDR per line)
 - GET /api/v1/dump?family=4&since=N&epoch=N
 
-Dump fields match MAWG's SNIQ dump contract. full=true is always returned, so MAWG can rebuild its in-memory view after restart. Persisted state survives daemon and MAWG restarts. The subnet exclusion endpoint replaces the persisted CIDR set (`state.db.subnets`) and immediately removes matching rows from the persisted table; the filter is loaded before polling after a restart, and future A answers in those ranges are ignored before insertion. Re-sending an unchanged set does not rewrite the state file. The endpoint is intended for MAWG on loopback only.
+Dump fields match MAWG's SNIQ dump contract. `full=true` is always returned (`since`/`epoch` are accepted and ignored), so the consumer should treat each dump as a complete snapshot. The subnet exclusion endpoint replaces the persisted CIDR set (`state.db.subnets`) and immediately removes matching rows; the filter is loaded before polling after a restart. Re-sending an unchanged set does not rewrite the file.
 
-AGH query-log history is finite and can be cleared or rotated. The daemon treats it as an input window, not as its database: once a pair is committed to the local state file it remains available until its own TTL expires. If the AGH log is cleared, polling continues against the current log and retained observations are unaffected. On first start it pages backwards through up to eight query-log pages (using AGH's oldest timestamp cursor) or until the 2048-pair cache is full. Later it polls the newest page every interval and deduplicates locally; set AGH query-log retention/page size large enough for peak traffic.
+The server is single-threaded: a client that stays silent for 2 seconds is dropped, and a client that hangs up mid-response cannot kill the daemon (SIGPIPE is ignored).

@@ -12,8 +12,17 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: make
-      - run: make test
+      - run: make EXTRA=-Werror
+      - run: make EXTRA=-Werror test
+  sanitize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests under ASan/UBSan
+        run: |
+          make clean
+          make EXTRA=-Werror CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-fsanitize=address,undefined" test
   cross:
     runs-on: ubuntu-24.04
     strategy:
@@ -36,9 +45,11 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           VERSION="${{ github.ref_name }}"
-          if [ "${{ github.ref_type }}" = "branch" ]; then VERSION=latest; fi
+          BUILD_VERSION="$VERSION"
+          # rolling build: the archive name stays "latest", the binary reports the commit
+          if [ "${{ github.ref_type }}" = "branch" ]; then VERSION=latest; BUILD_VERSION="latest-${GITHUB_SHA::7}"; fi
           make clean
-          make CFLAGS="-O2 -static ${{ matrix.flags }}" LDFLAGS="-static"
+          make VERSION="$BUILD_VERSION" CFLAGS="-O2 -static ${{ matrix.flags }}" LDFLAGS="-static"
           mkdir -p dist/pkg
           cp build/agh-for-mawg dist/pkg/agh-for-mawg
           cp pack/openwrt/agh-for-mawg.init dist/pkg/agh-for-mawg.init
@@ -54,9 +65,16 @@ jobs:
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
-    needs: cross
+    needs: [test, sanitize, cross]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+      # the release action never moves an existing tag: without this `latest` stays on its first commit
+      - name: Move the rolling latest tag
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
       - uses: actions/download-artifact@v4
         with:
           path: dist

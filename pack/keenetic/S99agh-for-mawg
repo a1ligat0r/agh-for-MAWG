@@ -5,7 +5,7 @@ PID=/opt/var/run/agh-for-mawg.pid
 STATE=/opt/var/lib/agh-for-mawg/state.db
 
 read_conf() {
-    AGH_URL="http://192.168.1.2:3000"; AGH_AUTH=""; API_PORT=8097; INTERVAL=45; TTL=86400
+    AGH_URL="http://192.168.1.2:3000"; AGH_AUTH=""; API_PORT=8097; INTERVAL=45; TTL=86400; SAVE_INTERVAL=900
     [ -r "$CONF" ] && . "$CONF"
     mkdir -p "$(dirname "$STATE")" "$(dirname "$PID")"
 }
@@ -25,11 +25,9 @@ start() {
         return 0
     fi
     rm -f "$PID"
-    if [ -n "$AGH_AUTH" ]; then
-        start-stop-daemon -S -b -m -p "$PID" -x "$DAEMON" -- -u "$AGH_URL" -a "$AGH_AUTH" -s "$STATE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL"
-    else
-        start-stop-daemon -S -b -m -p "$PID" -x "$DAEMON" -- -u "$AGH_URL" -s "$STATE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL"
-    fi
+    # credentials go through the environment: argv is readable by every local process
+    AGH_MAWG_AUTH="$AGH_AUTH" start-stop-daemon -S -b -m -p "$PID" -x "$DAEMON" -- \
+        -u "$AGH_URL" -s "$STATE" -p "$API_PORT" -i "$INTERVAL" -t "$TTL" -W "$SAVE_INTERVAL"
 }
 
 stop() {
