@@ -98,7 +98,7 @@ int subnet_filter_replace(const char *text, state_db *db, const char *state_path
     }
   }
   if (changed && save_filter(text, state_path) != 0)
-    return -1;
+    return -2; /* I/O failure, not a bad list */
   memcpy(items, next, count * sizeof(*items));
   item_count = count;
   int pruned = 0;

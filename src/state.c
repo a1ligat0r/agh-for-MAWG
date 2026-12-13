@@ -1,4 +1,5 @@
 #include "state.h"
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -23,7 +24,10 @@ int state_load(state_db *db, const char *path) {
     }
   }
   while (fgets(line, sizeof(line), f) && db->count < STATE_MAX) {
-    if (sscanf(line, "%254s %15s %lld", d, ip, &seen) == 3) {
+    struct in_addr probe;
+    /* a hand-edited or truncated file must not inject garbage rows */
+    if (sscanf(line, "%254s %15s %lld", d, ip, &seen) == 3 && seen > 0 &&
+        inet_pton(AF_INET, ip, &probe) == 1) {
       observation *o = &db->rows[db->count++];
       snprintf(o->domain, sizeof(o->domain), "%s", d);
       snprintf(o->ip, sizeof(o->ip), "%s", ip);

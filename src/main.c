@@ -287,9 +287,13 @@ static void serve_client(int fd) {
     free(req);
     return;
   }
+  /* look for Content-Length inside the header block only, never in the body */
+  char saved = req[header_end - 4];
+  req[header_end - 4] = 0;
   char *cl = strcasestr(req, "Content-Length:");
   if (cl)
     body_len = (size_t)strtoul(cl + 15, NULL, 10);
+  req[header_end - 4] = saved;
   if (body_len > 65536) {
     reply(fd, 413, "text/plain", "body too large");
     free(req);
@@ -313,8 +317,11 @@ static void serve_client(int fd) {
     return;
   }
   if (!strcmp(method, "GET") && !strcmp(path, "/api/v1/version")) {
-    char b[128];
-    snprintf(b, sizeof(b), "{\"name\":\"agh-for-mawg\",\"version\":\"%s\"}", AGH_MAWG_VERSION);
+    char b[160];
+    /* api: contract level for MAWG. 2 = exclude-subnets, diagnostics counters in /stats, exact
+     * /dump path. */
+    snprintf(b, sizeof(b), "{\"name\":\"agh-for-mawg\",\"version\":\"%s\",\"api\":2}",
+             AGH_MAWG_VERSION);
     reply(fd, 200, "application/json", b);
     free(req);
     return;
@@ -325,6 +332,8 @@ static void serve_client(int fd) {
     pthread_mutex_unlock(&lock);
     if (rc == 0)
       reply(fd, 200, "application/json", "{\"ok\":true}");
+    else if (rc == -2)
+      reply(fd, 500, "text/plain", "cannot persist the subnet filter (disk full or read-only?)");
     else
       reply(fd, 400, "text/plain", "invalid IPv4 CIDR list");
     free(req);

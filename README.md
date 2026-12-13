@@ -31,6 +31,7 @@ The table is written with temp-file + fsync + rename, only when it changed and n
     make
     make test                 # unit tests + smoke
     make EXTRA=-Werror test   # what CI runs
+    make e2e                  # real daemon vs a mock AdGuard Home, about 75 s
     build/agh-for-mawg -h
 
 GitHub Actions builds static binaries for amd64, 386, arm, arm64, mips, mipsle and riscv64 and publishes checksums. The mips/mipsle binaries are built hard-float (glibc cross toolchains); on FPU-less SoCs (MT7620/MT7628) build with a soft-float toolchain instead. OpenWrt procd and Keenetic/Entware init examples are in pack/; both read a shell-style `agh-for-mawg.conf` (see pack/keenetic/agh-for-mawg.conf.example).
@@ -40,9 +41,9 @@ The daemon supports plain `http://` AGH endpoints on a trusted LAN. Credentials 
 ## API
 
 - GET /healthz
-- GET /api/v1/version
+- GET /api/v1/version - `{"name","version","api"}`; `api` is the contract level MAWG checks (2 = exclude-subnets + diagnostics counters)
 - GET /api/v1/stats - poll counters (`poll_ok`, `poll_error`, `skipped_blocked`, `skipped_reserved`, `skipped_stale`, `bad_entries`...) and table size
-- PUT /api/v1/exclude-subnets (text/plain, one IPv4 CIDR per line)
+- PUT /api/v1/exclude-subnets (text/plain, one IPv4 CIDR per line; 400 invalid list, 500 could not persist)
 - GET /api/v1/dump?family=4&since=N&epoch=N
 
 Dump fields match MAWG's SNIQ dump contract. `full=true` is always returned (`since`/`epoch` are accepted and ignored), so the consumer should treat each dump as a complete snapshot. The subnet exclusion endpoint replaces the persisted CIDR set (`state.db.subnets`) and immediately removes matching rows; the filter is loaded before polling after a restart. Re-sending an unchanged set does not rewrite the file.

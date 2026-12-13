@@ -35,7 +35,10 @@ test: all build/test_state build/test_json build/test_subnets build/test_querylo
 	./build/test_json
 	./build/test_subnets
 	./build/test_querylog
+e2e: all
+	python3 tests/e2e.py build/agh-for-mawg
+
 clean:
 	rm -f $(OBJ)
 	rm -rf build
-.PHONY: all test clean
+.PHONY: e2e all test clean

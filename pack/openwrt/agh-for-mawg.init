@@ -8,7 +8,7 @@ CONF=/etc/agh-for-mawg.conf
 
 start_service() {
     [ -x "$BIN" ] || return 1
-    AGH_URL="http://192.168.1.2:3000"
+    AGH_URL="http://127.0.0.1:3000"
     AGH_AUTH=""
     API_PORT=8097
     INTERVAL=45
