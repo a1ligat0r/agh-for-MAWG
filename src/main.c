@@ -79,17 +79,10 @@ static size_t distinct(const char **v, size_t n) {
   return d;
 }
 
-/* Expire old rows and refresh the cached table counters (O(n log n), once per poll). */
-static void expire_rows(void) {
-  int64_t cut = (int64_t)time(NULL) - ttl;
-  pthread_mutex_lock(&lock);
-  for (size_t i = 0; i < db.count;) {
-    if (db.rows[i].seen < cut) {
-      db.rows[i] = db.rows[--db.count];
-      db.seq++;
-    } else
-      i++;
-  }
+/* Refresh the cached names/addresses counters (O(n log n)); call with `lock` held. The counters
+ * are cached so that /api/v1/stats stays O(1); they are recomputed after every change of the
+ * table (poll expiry, subnet-filter pruning). */
+static void table_stats_locked(void) {
   const char **names = malloc(sizeof(*names) * (db.count + 1));
   const char **addrs = malloc(sizeof(*addrs) * (db.count + 1));
   if (names && addrs) {
@@ -100,9 +93,23 @@ static void expire_rows(void) {
     stat_names = distinct(names, db.count);
     stat_addresses = distinct(addrs, db.count);
   }
-  pthread_mutex_unlock(&lock);
   free(names);
   free(addrs);
+}
+
+/* Expire old rows and refresh the cached counters. */
+static void expire_rows(void) {
+  int64_t cut = (int64_t)time(NULL) - ttl;
+  pthread_mutex_lock(&lock);
+  for (size_t i = 0; i < db.count;) {
+    if (db.rows[i].seen < cut) {
+      db.rows[i] = db.rows[--db.count];
+      db.seq++;
+    } else
+      i++;
+  }
+  table_stats_locked();
+  pthread_mutex_unlock(&lock);
 }
 
 static void url_encode_cursor(const char *in, char *out, size_t cap) {
@@ -329,6 +336,8 @@ static void serve_client(int fd) {
   if (!strcmp(method, "PUT") && !strcmp(path, "/api/v1/exclude-subnets")) {
     pthread_mutex_lock(&lock);
     int rc = subnet_filter_replace(req + header_end, &db, state_path);
+    if (rc == 0)
+      table_stats_locked(); /* the filter prunes rows: keep /stats in step with the table */
     pthread_mutex_unlock(&lock);
     if (rc == 0)
       reply(fd, 200, "application/json", "{\"ok\":true}");

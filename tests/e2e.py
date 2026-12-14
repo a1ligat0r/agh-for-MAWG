@@ -196,6 +196,7 @@ def main():
     code, _ = d.req("PUT", "/api/v1/exclude-subnets", "151.101.0.0/16\n")
     check(code == 200, "valid list -> 200")
     check(all(not x["ip"].startswith("151.101.") for x in entries(d)), "matching rows are pruned immediately")
+    check(d.json("/api/v1/stats")["table"]["addresses"] == 1, "/stats counters follow the prune at once: %s" % d.json("/api/v1/stats")["table"])
     # Content-Length must be taken from the headers, never from the body
     code, _ = d.req("PUT", "/api/v1/exclude-subnets", "93.184.216.0/24\n# Content-Length: 99999\n")
     check(code == 400, "body text that looks like a header does not confuse parsing")
