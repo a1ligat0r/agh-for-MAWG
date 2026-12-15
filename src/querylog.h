@@ -10,6 +10,7 @@ typedef struct {
   unsigned long long entries, questions, answers, accepted;
   unsigned long long blocked, reserved, stale, bad;
   int64_t newest, oldest; /* log timestamps (unix seconds) of the page, 0 = none parsed */
+  int64_t oldest_ns;      /* full-precision timestamp of the oldest entry (the page cursor) */
 } ql_stats;
 
 /* Public unicast IPv4 only: no 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/4+. */
@@ -18,6 +19,8 @@ int ql_routable(const char *ip);
 int ql_blocked_reason(const char *reason);
 /* "2026-12-13T20:05:00.123456789+03:00" / "...Z" -> unix seconds, -1 when unparsable. */
 int64_t ql_parse_time(const char *s);
+/* Same, in unix nanoseconds (the fractional part of the log timestamp is kept), -1 on failure. */
+int64_t ql_parse_time_ns(const char *s);
 
 /* Feed one /control/querylog response into the table. The last-seen stamp of a pair is always
  * the log timestamp of the entry, never the poll time. `lk` (may be NULL) guards db and the

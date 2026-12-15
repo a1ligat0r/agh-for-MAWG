@@ -29,6 +29,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char agh_url[512] = "http://127.0.0.1:3000", agh_auth[256] = "",
             state_path[256] = "/var/lib/agh-for-mawg/state.db";
 static int interval = 45, ttl = 86400, api_port = 8097, save_interval = 900, verbose = 0;
+static int max_entries = 8000; /* log entries read per poll at most (-M) */
 static volatile sig_atomic_t running = 1;
 static unsigned long long poll_attempts = 0, poll_ok = 0, poll_entries = 0, a_questions = 0,
                           a_answers = 0, accepted_observations = 0, skipped_blocked = 0,
@@ -155,7 +156,8 @@ static void describe_http_error(int rc, int status) {
 }
 
 /* One poll: read the log backwards from the newest page until entries we already know (cursor),
- * the TTL horizon or MAX_PAGES. Returns 0 on success; on failure poll_error is set and the
+ * the TTL horizon, MAX_PAGES or the max_entries budget (-M). A budget below the real traffic of
+ * one interval loses the OLDEST part of a burst for good: the cursor moves to the newest entry. Returns 0 on success; on failure poll_error is set and the
  * table is left as it was. */
 static int poll_once(char *buf) {
   pthread_mutex_lock(&lock);
@@ -165,11 +167,14 @@ static int poll_once(char *buf) {
   pthread_mutex_unlock(&lock);
   int64_t now = (int64_t)time(NULL), horizon = now - ttl, newest = cursor0;
   char older[96] = "";
-  for (int page = 0; page < MAX_PAGES && running; page++) {
+  int budget = max_entries;
+  for (int page = 0; page < MAX_PAGES && budget > 0 && running; page++) {
     char url[1024];
     /* Once we know where we stopped last time, a small first page is enough in the quiet case;
      * a busy interval simply continues with full pages. */
     int limit = (page == 0 && cursor0) ? FIRST_PAGE_KNOWN : 1000;
+    if (limit > budget)
+      limit = budget;
     if (older[0]) {
       char enc[128];
       url_encode_cursor(older, enc, sizeof(enc));
@@ -194,6 +199,7 @@ static int poll_once(char *buf) {
       set_poll_error("querylog JSON parse failed");
       return -1;
     }
+    budget -= n > 0 ? n : 0;
     pthread_mutex_lock(&lock);
     poll_entries += st.entries;
     a_questions += st.questions;
@@ -433,6 +439,8 @@ int main(int argc, char **argv) {
       ttl = atoi(argv[++i]);
     else if (!strcmp(argv[i], "-W") && i + 1 < argc)
       save_interval = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "-M") && i + 1 < argc)
+      max_entries = atoi(argv[++i]);
     else if (!strcmp(argv[i], "-v"))
       verbose = 1;
     else if (!strcmp(argv[i], "-V")) {
@@ -440,11 +448,13 @@ int main(int argc, char **argv) {
       return 0;
     } else if (!strcmp(argv[i], "-h")) {
       puts("agh-for-mawg -u http://AGH:3000 -s /var/lib/agh-for-mawg/state.db -p 8097 -i 45 "
-           "-t 86400 -W 900\n"
+           "-t 86400 -W 900 -M 8000\n"
            "  credentials: environment variable AGH_MAWG_AUTH=BASE64(user:pass)\n"
            "  (-a BASE64 also works but is visible in the process list)\n"
            "  -i poll interval, 30..600 s; -t pair TTL, s; -W state save interval, s "
-           "(0 = only on exit)");
+           "(0 = only on exit)\n"
+           "  -M max log entries read per poll, 200..8000 (a burst bigger than this loses its "
+           "oldest part)");
       return 0;
     }
   }
@@ -471,6 +481,10 @@ int main(int argc, char **argv) {
     ttl = 60;
   if (save_interval < 0)
     save_interval = 0;
+  if (max_entries < 200)
+    max_entries = 200;
+  if (max_entries > 8000)
+    max_entries = 8000;
   char dir[256];
   snprintf(dir, sizeof(dir), "%s", state_path);
   char *slash = strrchr(dir, '/');

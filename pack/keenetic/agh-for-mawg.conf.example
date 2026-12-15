@@ -8,3 +8,5 @@ TTL=86400
 # Seconds between state-file writes (flash wear); the file is rewritten only when the table changed.
 # 0 = only on shutdown.
 SAVE_INTERVAL=900
+# Max log entries read per poll (200..8000). A burst bigger than this loses its oldest part.
+MAX_ENTRIES=8000

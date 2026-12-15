@@ -245,13 +245,27 @@ def main():
     m = Mock()
     m.rows = [{"name": "base%d.example.org" % i, "ts": now - 3600 + i * 17, "ips": ["31.%d.%d.7" % (i // 250, i % 250)]} for i in range(200)]
     os.makedirs(os.path.join(TMP, "p"))
+    # the same traffic for a daemon with a small per-poll budget (-M 1000): a burst larger than the
+    # budget loses its OLDEST part, the newest entries are kept
+    m2 = Mock()
+    m2.rows = [dict(r) for r in m.rows]
+    os.makedirs(os.path.join(TMP, "pm"))
+    dm = Daemon("pm", m2.url, "-i", "30", "-M", "1000")
     d = Daemon("p", m.url, "-i", "30", "-W", "30")
-    check(d.wait_poll(), "initial backfill")
+    check(dm.wait_poll() and d.wait_poll(), "initial backfill")
     base_calls = len(m.requests)
     check(len(entries(d)) == 200, "200 pairs after the first poll")
     for i in range(1500):  # a burst bigger than one page between two polls
         m.rows.append({"name": "burst%d.example.org" % i, "ts": now - 50 + i * 0.03, "ips": ["32.%d.%d.9" % (i // 250, i % 250)]})
-    check(d.wait_poll(2, timeout=40), "second poll")
+    for i in range(1500):
+        m2.rows.append({"name": "burst%d.example.org" % i, "ts": now - 50 + i * 0.03, "ips": ["32.%d.%d.9" % (i // 250, i % 250)]})
+    check(d.wait_poll(2, timeout=40) and dm.wait_poll(2, timeout=40), "second poll")
+    kept = {x["name"] for x in entries(dm)}
+    bursts = sorted(int(n[5:].split(".")[0]) for n in kept if n.startswith("burst"))
+    check(len(kept) == 1200 and bursts and bursts[0] == 500 and bursts[-1] == 1499,
+          "-M 1000: 200 old + the 1000 NEWEST burst entries (burst%s..burst%s, %d pairs)" % (bursts[:1], bursts[-1:], len(kept)))
+    dm.term()
+    m2.stop()
     check(len(entries(d)) == 1700, "burst of 1500 entries fully collected: %d pairs" % len(entries(d)))
     second = m.requests[base_calls:]
     check(any("older_than" in q for _, q in second), "the poll paged backwards (older_than used)")

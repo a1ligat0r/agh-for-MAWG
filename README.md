@@ -18,7 +18,7 @@ The last-seen stamp of a pair is **the timestamp of the log entry**, never the p
 
 ## Polling
 
-Every interval (`-i`, 30..600 s, default 45) the daemon reads the log backwards, newest page first, until it reaches entries it has already seen (the cursor), the TTL horizon, or 8 pages. A traffic burst between two polls is therefore not lost. In the quiet case a small first page (200 entries) is requested. The first start pages back up to 8 pages of 1000 entries.
+Every interval (`-i`, 30..600 s, default 45) the daemon reads the log backwards, newest page first, until it reaches entries it has already seen (the cursor), the TTL horizon, or the per-poll budget `-M` (200..8000 entries, default 8000). A traffic burst between two polls is therefore not lost, unless it is bigger than `-M`: then the oldest part of the burst is skipped for good (the cursor moves to the newest entry) and the newest entries are kept. Reading a full page of 1000 entries costs about 11 ms of CPU and 8 MB of peak memory on x86; in quiet traffic a poll reads a single page of 200 entries and stops at the cursor, so a small `-M` only changes the burst case. Lower it (for example 1000) only on a router that is too weak for a burst parse. In the quiet case a small first page (200 entries) is requested. The first start pages back up to 8 pages of 1000 entries.
 
 Failures are reported with a specific message in `poll_error` (cannot connect, timeout, wrong login/password, HTTP status, response too large, not a query log, https is not supported) and leave the table untouched.
 

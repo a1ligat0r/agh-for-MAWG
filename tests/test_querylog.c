@@ -3,6 +3,7 @@
 #include "subnets.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -51,8 +52,34 @@ static void test_helpers(void) {
   assert(!ql_blocked_reason(""));
 }
 
+static void test_page_cursor_precision(void) {
+  /* Several entries inside one second (newest first, as AGH returns them): the cursor for the
+   * next page must be the OLDEST of them, not the first one met. */
+  state_db *db = calloc(1, sizeof(*db));
+  char base[64], json[2048], oldest_raw[96];
+  int64_t now = (int64_t)time(NULL);
+  iso(now - 20, base, sizeof(base));
+  snprintf(json, sizeof(json),
+           "{\"data\":["
+           "{\"time\":\"%s.900000000Z\",\"question\":{\"name\":\"a.example\",\"type\":\"A\"},\"answer\":[{\"type\":\"A\",\"value\":\"93.184.216.1\"}]},"
+           "{\"time\":\"%s.500000000Z\",\"question\":{\"name\":\"b.example\",\"type\":\"A\"},\"answer\":[{\"type\":\"A\",\"value\":\"93.184.216.2\"}]},"
+           "{\"time\":\"%s.100000001Z\",\"question\":{\"name\":\"c.example\",\"type\":\"A\"},\"answer\":[{\"type\":\"A\",\"value\":\"93.184.216.3\"}]}"
+           "]}",
+           base, base, base);
+  ql_stats st;
+  memset(&st, 0, sizeof(st));
+  assert(ql_process(json, db, NULL, 86400, now, oldest_raw, sizeof(oldest_raw), &st) == 3);
+  assert(strstr(oldest_raw, ".100000001Z") != NULL);
+  assert(st.oldest == now - 20 && st.newest == now - 20);
+  assert(ql_parse_time_ns("2026-12-09T20:05:00.5Z") == 1796846700500000000LL);
+  assert(ql_parse_time_ns("2026-12-09T20:05:00.123456789012Z") == 1796846700123456789LL);
+  assert(ql_parse_time_ns("2026-12-09T20:05:00Z") == 1796846700000000000LL);
+  free(db);
+}
+
 int main(void) {
   test_helpers();
+  test_page_cursor_precision();
   static state_db db;
   char path[128];
   snprintf(path, sizeof(path), "/tmp/agh-for-mawg-qltest-%ld.db", (long)getpid());

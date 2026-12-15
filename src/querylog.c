@@ -37,15 +37,24 @@ int ql_blocked_reason(const char *reason) {
   return !strncmp(reason, "Filtered", 8) || !strncmp(reason, "Rewrite", 7);
 }
 
-int64_t ql_parse_time(const char *s) {
+int64_t ql_parse_time_ns(const char *s) {
   struct tm tm = {0};
   char *end = strptime(s, "%Y-%m-%dT%H:%M:%S", &tm);
   if (!end)
     return -1;
+  int64_t frac = 0;
   if (*end == '.') {
     end++;
-    while (*end >= '0' && *end <= '9')
+    int digits = 0;
+    while (*end >= '0' && *end <= '9') {
+      if (digits < 9) {
+        frac = frac * 10 + (*end - '0');
+        digits++;
+      }
       end++;
+    }
+    for (; digits < 9; digits++)
+      frac *= 10;
   }
   long offset = 0;
   if (*end == '+' || *end == '-') {
@@ -55,7 +64,13 @@ int64_t ql_parse_time(const char *s) {
   } else if (*end != 'Z' && *end != 0) {
     return -1;
   }
-  return (int64_t)timegm(&tm) - offset;
+  int64_t sec = (int64_t)timegm(&tm) - offset;
+  return sec < 0 ? -1 : sec * 1000000000LL + frac;
+}
+
+int64_t ql_parse_time(const char *s) {
+  int64_t ns = ql_parse_time_ns(s);
+  return ns < 0 ? -1 : ns / 1000000000LL;
 }
 
 /* jt_copy() returns the copied length (>= 0) or -1: success is NOT "== 0". */
@@ -79,12 +94,16 @@ static void entry(const char *j, const jt_token *t, int n, int i, state_db *db,
     st->bad++;
     return;
   }
-  int64_t seen = ql_parse_time(ts);
-  if (seen < 0) { /* never stamp "now" instead: TTL and age-out depend on the real time */
+  int64_t ns = ql_parse_time_ns(ts);
+  if (ns < 0) { /* never stamp "now" instead: TTL and age-out depend on the real time */
     st->bad++;
     return;
   }
-  if (!st->oldest || seen < st->oldest) {
+  int64_t seen = ns / 1000000000LL;
+  /* The page cursor is the OLDEST entry at full precision: a busy second holds dozens of
+   * entries, and a cursor kept at second precision makes the next page re-read them. */
+  if (!st->oldest_ns || ns < st->oldest_ns) {
+    st->oldest_ns = ns;
     st->oldest = seen;
     if (oldest_raw && oldest_cap)
       snprintf(oldest_raw, oldest_cap, "%s", ts);
