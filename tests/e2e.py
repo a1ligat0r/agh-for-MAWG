@@ -283,8 +283,36 @@ def main():
     m.stop()
 
 
+def warmup_and_catchup():
+    print("[6] warm-up after a cold start, catch-up after a restart")
+    now = time.time()
+    m = Mock()
+    m.rows = [{"name": "w%d.example.org" % i, "ts": now - 3000 + i * 1.5, "ips": ["41.%d.%d.5" % (i // 250, i % 250)]} for i in range(1500)]
+    os.makedirs(os.path.join(TMP, "w"))
+    # -M limits periodic polls only: the first poll without a cursor reads the whole warm-up window
+    d = Daemon("w", m.url, "-i", "30", "-M", "200")
+    check(d.wait_poll() and len(entries(d)) == 1500, "cold start with -M 200 still warms up fully: %d of 1500 pairs" % len(entries(d)))
+    first = [q.get("limit") for _, q in m.requests[:2]]
+    check(first == ["1000", "1000"], "warm-up pages are full pages: %s" % first)
+    t, rc = d.term()
+    check(rc == 0, "clean exit")
+    # traffic while the daemon is down, then a restart WITH the persisted cursor
+    for i in range(300):
+        m.rows.append({"name": "gap%d.example.org" % i, "ts": now - 40 + i * 0.1, "ips": ["42.%d.%d.5" % (i // 250, i % 250)]})
+    seen_before = len(m.requests)
+    d2 = Daemon("w", m.url, "-i", "30", "-M", "200")
+    check(d2.wait_poll(), "restart poll")
+    names = {x["name"] for x in entries(d2)}
+    check(all("gap%d.example.org" % i in names for i in range(300)), "everything that happened while the daemon was down is caught up")
+    reqs = m.requests[seen_before:]
+    check(reqs and reqs[0][1].get("limit") == "200", "restart with a saved cursor starts with a small page (%s), not a new warm-up" % [q.get("limit") for _, q in reqs])
+    d2.term()
+    m.stop()
+
+
 try:
     main()
+    warmup_and_catchup()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 print("\n%d checks passed, %d failed" % (passed, len(failures)))

@@ -24,6 +24,11 @@
 #define DUMP_MAX (1024 * 1024)
 #define MAX_PAGES 8
 #define FIRST_PAGE_KNOWN 200
+/* Warm-up: read as far back as MAX_PAGES full pages allow. It applies to the first poll of a
+ * process (cold start, or a restart/reboot with a stale saved cursor) and to a poll after a long
+ * gap (AdGuard Home unreachable for more than 3 intervals): a gap is not a burst. The -M budget
+ * governs only the regular polls in between. */
+#define WARMUP_ENTRIES (MAX_PAGES * 1000)
 static state_db db;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char agh_url[512] = "http://127.0.0.1:3000", agh_auth[256] = "",
@@ -34,7 +39,7 @@ static volatile sig_atomic_t running = 1;
 static unsigned long long poll_attempts = 0, poll_ok = 0, poll_entries = 0, a_questions = 0,
                           a_answers = 0, accepted_observations = 0, skipped_blocked = 0,
                           skipped_reserved = 0, skipped_stale = 0, bad_entries = 0;
-static int64_t last_poll = 0;
+static int64_t last_poll = 0, last_ok = 0;
 static size_t stat_names = 0, stat_addresses = 0;
 static uint64_t saved_seq = 0;
 static int64_t last_save = 0;
@@ -157,7 +162,9 @@ static void describe_http_error(int rc, int status) {
 
 /* One poll: read the log backwards from the newest page until entries we already know (cursor),
  * the TTL horizon, MAX_PAGES or the max_entries budget (-M). A budget below the real traffic of
- * one interval loses the OLDEST part of a burst for good: the cursor moves to the newest entry. Returns 0 on success; on failure poll_error is set and the
+ * one interval loses the OLDEST part of a burst for good: the cursor moves to the newest entry.
+ * The first poll of the process and a poll after a long gap are warm-ups: they get the full
+ * WARMUP_ENTRIES. Returns 0 on success; on failure poll_error is set and the
  * table is left as it was. */
 static int poll_once(char *buf) {
   pthread_mutex_lock(&lock);
@@ -167,7 +174,8 @@ static int poll_once(char *buf) {
   pthread_mutex_unlock(&lock);
   int64_t now = (int64_t)time(NULL), horizon = now - ttl, newest = cursor0;
   char older[96] = "";
-  int budget = max_entries;
+  int warm = !cursor0 || !last_ok || (int64_t)time(NULL) - last_ok > 3 * (int64_t)interval;
+  int budget = warm ? WARMUP_ENTRIES : max_entries;
   for (int page = 0; page < MAX_PAGES && budget > 0 && running; page++) {
     char url[1024];
     /* Once we know where we stopped last time, a small first page is enough in the quiet case;
@@ -221,6 +229,7 @@ static int poll_once(char *buf) {
   if (newest > db.cursor)
     db.cursor = newest;
   poll_ok++;
+  last_ok = (int64_t)time(NULL);
   poll_error[0] = 0;
   pthread_mutex_unlock(&lock);
   return 0;
