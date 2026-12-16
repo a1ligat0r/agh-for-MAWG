@@ -24,10 +24,11 @@
 #define DUMP_MAX (1024 * 1024)
 #define MAX_PAGES 8
 #define FIRST_PAGE_KNOWN 200
-/* Warm-up: read as far back as MAX_PAGES full pages allow. It applies to the first poll of a
- * process (cold start, or a restart/reboot with a stale saved cursor) and to a poll after a long
- * gap (AdGuard Home unreachable for more than 3 intervals): a gap is not a burst. The -M budget
- * governs only the regular polls in between. */
+/* Warm-up: read as far back as MAX_PAGES full pages allow, down to the TTL horizon, and ignore the
+ * saved cursor. It is the first poll of EVERY process start (cold start, restart, reboot): the
+ * state file may be stale, partial or gone, and re-reading the window is cheap and idempotent. It
+ * also applies to a poll after a long gap (AdGuard Home unreachable for more than 3 intervals): a
+ * gap is not a burst. The -M budget governs only the regular polls in between. */
 #define WARMUP_ENTRIES (MAX_PAGES * 1000)
 static state_db db;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -176,11 +177,14 @@ static int poll_once(char *buf) {
   char older[96] = "";
   int warm = !cursor0 || !last_ok || (int64_t)time(NULL) - last_ok > 3 * (int64_t)interval;
   int budget = warm ? WARMUP_ENTRIES : max_entries;
+  /* where paging stops: at the cursor in regular polls, never in a warm-up (the window is read
+   * down to the TTL horizon even if the saved cursor says "nothing new") */
+  int64_t stop_at = warm ? 0 : cursor0;
   for (int page = 0; page < MAX_PAGES && budget > 0 && running; page++) {
     char url[1024];
     /* Once we know where we stopped last time, a small first page is enough in the quiet case;
      * a busy interval simply continues with full pages. */
-    int limit = (page == 0 && cursor0) ? FIRST_PAGE_KNOWN : 1000;
+    int limit = (page == 0 && stop_at) ? FIRST_PAGE_KNOWN : 1000;
     if (limit > budget)
       limit = budget;
     if (older[0]) {
@@ -220,7 +224,7 @@ static int poll_once(char *buf) {
     pthread_mutex_unlock(&lock);
     if (st.newest > newest)
       newest = st.newest;
-    if (n == 0 || !st.oldest || st.oldest < horizon || (cursor0 && st.oldest <= cursor0) ||
+    if (n == 0 || !st.oldest || st.oldest < horizon || (stop_at && st.oldest <= stop_at) ||
         !oldest_raw[0] || !strcmp(oldest_raw, older))
       break;
     snprintf(older, sizeof(older), "%s", oldest_raw);

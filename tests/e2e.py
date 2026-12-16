@@ -305,7 +305,13 @@ def warmup_and_catchup():
     names = {x["name"] for x in entries(d2)}
     check(all("gap%d.example.org" % i in names for i in range(300)), "everything that happened while the daemon was down is caught up")
     reqs = m.requests[seen_before:]
-    check(reqs and reqs[0][1].get("limit") == "200", "restart with a saved cursor starts with a small page (%s), not a new warm-up" % [q.get("limit") for _, q in reqs])
+    check(reqs and reqs[0][1].get("limit") == "1000" and len(reqs) >= 2,
+          "every process start warms up from full pages, even with a saved cursor (%s)" % [q.get("limit") for _, q in reqs])
+    # ... and only the first poll: the next regular poll is a small page again
+    mark = len(m.requests)
+    check(d2.wait_poll(2, timeout=40), "second poll after the restart")
+    nxt = m.requests[mark:]
+    check(len(nxt) == 1 and nxt[0][1].get("limit") == "200", "regular poll after the warm-up is one small page (%s)" % [q.get("limit") for _, q in nxt])
     d2.term()
     m.stop()
 
