@@ -33,6 +33,11 @@ static void test_helpers(void) {
   assert(ql_parse_time("вчера") == -1);
   assert(ql_parse_time("") == -1);
   assert(ql_parse_time("2026-12-09T20:05:00junk") == -1);
+  /* a corrupted year must not overflow sec * 1e9 */
+  assert(ql_parse_time_ns("9999-12-31T23:59:59Z") == -1);
+  assert(ql_parse_time_ns("3457-01-01T00:00:00Z") == -1);
+  assert(ql_parse_time_ns("1969-12-31T23:59:59Z") == -1);
+  assert(ql_parse_time_ns("2200-01-01T00:00:00Z") > 0);
 
   const char *no[] = {"0.0.0.0", "0.1.2.3", "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255",
                       "192.168.0.1", "169.254.1.1", "224.0.0.1", "239.1.1.1", "240.0.0.1",

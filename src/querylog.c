@@ -65,7 +65,8 @@ int64_t ql_parse_time_ns(const char *s) {
     return -1;
   }
   int64_t sec = (int64_t)timegm(&tm) - offset;
-  return sec < 0 ? -1 : sec * 1000000000LL + frac;
+  /* the upper bound (year ~2255) keeps sec * 1e9 inside int64: the input is not trusted */
+  return (sec < 0 || sec > 9000000000LL) ? -1 : sec * 1000000000LL + frac;
 }
 
 int64_t ql_parse_time(const char *s) {

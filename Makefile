@@ -25,16 +25,21 @@ build/test_state: tests/test_state.c src/state.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(WARN) -Isrc -o $@ $^
 
+build/fuzz_querylog: tests/fuzz_querylog.c src/querylog.c src/json.c src/state.c src/subnets.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(WARN) -Isrc -o $@ $^ $(LDLIBS)
+
 build/test_querylog: tests/test_querylog.c src/querylog.c src/json.c src/state.c src/subnets.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(WARN) -Isrc -o $@ $^ $(LDLIBS)
 
-test: all build/test_state build/test_json build/test_subnets build/test_querylog
+test: all build/test_state build/test_json build/test_subnets build/test_querylog build/fuzz_querylog
 	sh ./tests/smoke.sh
 	./build/test_state
 	./build/test_json
 	./build/test_subnets
 	./build/test_querylog
+	./build/fuzz_querylog
 e2e: all
 	python3 tests/e2e.py build/agh-for-mawg
 
