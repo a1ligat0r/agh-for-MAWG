@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "querylog.h"
+#include "domains.h"
 #include "json.h"
 #include "subnets.h"
 #include <arpa/inet.h>
@@ -137,6 +138,15 @@ static void entry(const char *j, const jt_token *t, int n, int i, state_db *db,
   lower(domain);
   if (!dl) {
     st->bad++;
+    return;
+  }
+  /* MAWG tells the collector which names its groups can match: keep only those pairs, so the
+   * table does not fill up with every other answer of the network */
+  LOCK(lk);
+  int pass = domain_filter_match(domain);
+  UNLOCK(lk);
+  if (!pass) {
+    st->filtered++;
     return;
   }
   int ans = jt_object_get(j, t, n, i, "answer");

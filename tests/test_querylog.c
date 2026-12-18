@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "domains.h"
 #include "querylog.h"
 #include "subnets.h"
 #include <assert.h>
@@ -166,6 +167,27 @@ int main(void) {
   ql_process(json, &db, NULL, ttl, now, oldest_raw, sizeof(oldest_raw), &st);
   assert(!find(&db, "site.example.org", "93.184.216.34", NULL));
   assert(find(&db, "mixed.example.com", "151.101.1.1", NULL));
+
+  // the domain filter drops pairs before they are stored and counts them
+  {
+    int changed = 0;
+    state_db *fdb = calloc(1, sizeof(*fdb));
+    assert(domain_filter_replace("suffix example.com\nexact nas.home.arpa\n", fdb, path, &changed) == 0 && changed);
+    memset(&st, 0, sizeof(st));
+    ql_process(json, fdb, NULL, ttl, now, oldest_raw, sizeof(oldest_raw), &st);
+    assert(find(fdb, "mixed.example.com", "151.101.1.1", NULL));
+    assert(find(fdb, "mixed.example.com", "151.101.65.1", NULL));
+    assert(!find(fdb, "site.example.org", "93.184.216.34", NULL)); /* example.org is not example.com */
+    assert(!find(fdb, "a\\\"b\\\\c.example", "93.184.216.41", NULL));
+    assert(st.filtered >= 2);
+    assert(domain_filter_replace("accept-all\n", fdb, path, &changed) == 0 && changed);
+    free(fdb);
+    char dom[160];
+    snprintf(dom, sizeof(dom), "%s.domains", path);
+    unlink(dom);
+    snprintf(dom, sizeof(dom), "%s.domains.tmp", path);
+    unlink(dom);
+  }
 
   // empty log and error shapes
   memset(&st, 0, sizeof(st));

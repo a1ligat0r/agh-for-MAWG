@@ -8,7 +8,7 @@
 /* Per-page counters. Zero it before every ql_process() call. */
 typedef struct {
   unsigned long long entries, questions, answers, accepted;
-  unsigned long long blocked, reserved, stale, bad;
+  unsigned long long blocked, reserved, stale, bad, filtered; /* filtered: dropped by the domain filter */
   int64_t newest, oldest; /* log timestamps (unix seconds) of the page, 0 = none parsed */
   int64_t oldest_ns;      /* full-precision timestamp of the oldest entry (the page cursor) */
 } ql_stats;

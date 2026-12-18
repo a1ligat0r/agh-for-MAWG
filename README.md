@@ -22,6 +22,22 @@ Every interval (`-i`, 30..600 s, default 45) the daemon reads the log backwards,
 
 Failures are reported with a specific message in `poll_error` (cannot connect, timeout, wrong login/password, HTTP status, response too large, not a query log, https is not supported) and leave the table untouched.
 
+## Domain filter
+
+By default the table holds every A answer of the network, so the wanted pairs compete for the 2048 slots with ads and CDNs. MAWG can tell the collector which names its groups can ever match (`PUT /api/v1/domain-filter`); the table then keeps only those pairs.
+
+The filter is never narrower than MAWG's own matching, so only three primitives exist (one directive per line, `#` starts a comment):
+
+    rev <hex>                 opaque revision, echoed in /stats so the sender sees what is active
+    accept-all                no filtering (clears the filter)
+    exact  <name>             the name equals <name>
+    suffix <name>             the name equals <name> or ends with ".<name>"
+    has    <text>             the name contains <text> (prefilter for wildcard rules)
+
+Patterns without `accept-all` mean "only these"; a body with no patterns means "accept nothing"; `accept-all` together with patterns is invalid. Regex rules cannot be expressed: the sender pushes `accept-all` then. Without any filter every name is accepted (standalone use, old MAWG). Values are lower-cased, a trailing dot is dropped, duplicates collapse; up to 65536 patterns, body up to 2 MiB, one name at most 253 bytes. An invalid text is rejected as a whole (400) and leaves the active filter untouched.
+
+Installing a changed filter prunes the table at once (rows that no longer match) and makes the daemon **re-read the log window immediately** (a warm-up, without waiting for the interval): the pairs of a newly added name were never stored, so they are backfilled from the log. The filter is persisted next to the state file (`<state>.domains`) and applied at start, before MAWG pushes anything. `/api/v1/stats` reports `domain_filter` (`mode` all|list, `patterns`, `rev`) and `skipped_filtered`.
+
 ## State file
 
 The table is written with temp-file + fsync + rename, only when it changed and not more often than `-W` seconds (default 900; 0 = only on shutdown), plus once on SIGTERM/SIGINT. A query-log reset does not clear it. Keep the file on tmpfs (`/var` on OpenWrt) if flash wear matters.
@@ -41,8 +57,9 @@ The daemon supports plain `http://` AGH endpoints on a trusted LAN. Credentials 
 ## API
 
 - GET /healthz
-- GET /api/v1/version - `{"name","version","api"}`; `api` is the contract level MAWG checks (2 = exclude-subnets + diagnostics counters)
+- GET /api/v1/version - `{"name","version","api"}`; `api` is the contract level MAWG checks (2 = exclude-subnets + diagnostics counters, 3 = + domain filter)
 - GET /api/v1/stats - poll counters (`poll_ok`, `poll_error`, `skipped_blocked`, `skipped_reserved`, `skipped_stale`, `bad_entries`...) and table size
+- PUT /api/v1/domain-filter (text/plain, see "Domain filter"; 400 invalid, 413 too large, 500 could not persist)
 - PUT /api/v1/exclude-subnets (text/plain, one IPv4 CIDR per line; 400 invalid list, 500 could not persist)
 - GET /api/v1/dump?family=4&since=N&epoch=N
 

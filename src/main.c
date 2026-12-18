@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "json.h"
 #include "state.h"
+#include "domains.h"
 #include "http.h"
 #include "querylog.h"
 #include "subnets.h"
@@ -39,7 +40,12 @@ static int max_entries = 8000; /* log entries read per poll at most (-M) */
 static volatile sig_atomic_t running = 1;
 static unsigned long long poll_attempts = 0, poll_ok = 0, poll_entries = 0, a_questions = 0,
                           a_answers = 0, accepted_observations = 0, skipped_blocked = 0,
-                          skipped_reserved = 0, skipped_stale = 0, bad_entries = 0;
+                          skipped_reserved = 0, skipped_stale = 0, bad_entries = 0, skipped_filtered = 0;
+/* df_gen counts domain-filter changes, df_gen_done the last one the log window was re-read for:
+ * a changed filter makes the next poll a warm-up (the pairs of newly matching names were never
+ * stored) and wakes the poller at once */
+static unsigned df_gen = 0, df_gen_done = 0;
+#define GEN_GET(v) __atomic_load_n(&(v), __ATOMIC_ACQUIRE)
 static int64_t last_poll = 0, last_ok = 0;
 static size_t stat_names = 0, stat_addresses = 0;
 static uint64_t saved_seq = 0;
@@ -175,7 +181,9 @@ static int poll_once(char *buf) {
   pthread_mutex_unlock(&lock);
   int64_t now = (int64_t)time(NULL), horizon = now - ttl, newest = cursor0;
   char older[96] = "";
-  int warm = !cursor0 || !last_ok || (int64_t)time(NULL) - last_ok > 3 * (int64_t)interval;
+  unsigned gen = GEN_GET(df_gen);
+  int warm = !cursor0 || !last_ok || (int64_t)time(NULL) - last_ok > 3 * (int64_t)interval ||
+             gen != GEN_GET(df_gen_done);
   int budget = warm ? WARMUP_ENTRIES : max_entries;
   /* where paging stops: at the cursor in regular polls, never in a warm-up (the window is read
    * down to the TTL horizon even if the saved cursor says "nothing new") */
@@ -220,6 +228,7 @@ static int poll_once(char *buf) {
     skipped_blocked += st.blocked;
     skipped_reserved += st.reserved;
     skipped_stale += st.stale;
+    skipped_filtered += st.filtered;
     bad_entries += st.bad;
     pthread_mutex_unlock(&lock);
     if (st.newest > newest)
@@ -234,6 +243,7 @@ static int poll_once(char *buf) {
     db.cursor = newest;
   poll_ok++;
   last_ok = (int64_t)time(NULL);
+  __atomic_store_n(&df_gen_done, gen, __ATOMIC_RELEASE);
   poll_error[0] = 0;
   pthread_mutex_unlock(&lock);
   return 0;
@@ -250,7 +260,7 @@ static void *poller(void *unused) {
       fprintf(stderr, "AGH poll failed: %s; retained state unchanged\n", poll_error);
     expire_rows();
     maybe_save(0);
-    for (int i = 0; i < interval && running; i++)
+    for (int i = 0; i < interval && running && GEN_GET(df_gen) == GEN_GET(df_gen_done); i++)
       sleep(1);
   }
   free(buf);
@@ -286,7 +296,7 @@ static void serve_client(int fd) {
   struct timeval tv = {.tv_sec = 2, .tv_usec = 0}; /* a silent client must not freeze the API */
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-  const size_t cap = 65536 + 4096;
+  const size_t cap = DF_MAX_BODY + 4096;
   char *req = malloc(cap);
   if (!req)
     return;
@@ -320,7 +330,9 @@ static void serve_client(int fd) {
   if (cl)
     body_len = (size_t)strtoul(cl + 15, NULL, 10);
   req[header_end - 4] = saved;
-  if (body_len > 65536) {
+  /* the domain filter may be large (thousands of patterns); everything else is small */
+  size_t body_limit = !strcmp(path, "/api/v1/domain-filter") ? (size_t)DF_MAX_BODY : 65536;
+  if (body_len > body_limit) {
     reply(fd, 413, "text/plain", "body too large");
     free(req);
     return;
@@ -345,10 +357,32 @@ static void serve_client(int fd) {
   if (!strcmp(method, "GET") && !strcmp(path, "/api/v1/version")) {
     char b[160];
     /* api: contract level for MAWG. 2 = exclude-subnets, diagnostics counters in /stats, exact
-     * /dump path. */
-    snprintf(b, sizeof(b), "{\"name\":\"agh-for-mawg\",\"version\":\"%s\",\"api\":2}",
+     * /dump path. 3 = + domain filter (PUT /api/v1/domain-filter, "domain_filter" in /stats). */
+    snprintf(b, sizeof(b), "{\"name\":\"agh-for-mawg\",\"version\":\"%s\",\"api\":3}",
              AGH_MAWG_VERSION);
     reply(fd, 200, "application/json", b);
+    free(req);
+    return;
+  }
+  if (!strcmp(method, "PUT") && !strcmp(path, "/api/v1/domain-filter")) {
+    int changed = 0;
+    pthread_mutex_lock(&lock);
+    int rc = domain_filter_replace(req + header_end, &db, state_path, &changed);
+    size_t patterns = domain_filter_count();
+    if (rc == 0 && changed)
+      table_stats_locked(); /* rows that no longer match are pruned */
+    pthread_mutex_unlock(&lock);
+    if (rc == 0 && changed)
+      __atomic_add_fetch(&df_gen, 1, __ATOMIC_ACQ_REL); /* wakes the poller: re-read the window */
+    if (rc == 0) {
+      char b[96];
+      snprintf(b, sizeof(b), "{\"ok\":true,\"changed\":%s,\"patterns\":%zu}", changed ? "true" : "false",
+               patterns);
+      reply(fd, 200, "application/json", b);
+    } else if (rc == -2)
+      reply(fd, 500, "text/plain", "cannot persist the domain filter (disk full or read-only?)");
+    else
+      reply(fd, 400, "text/plain", "invalid domain filter");
     free(req);
     return;
   }
@@ -368,7 +402,7 @@ static void serve_client(int fd) {
     return;
   }
   if (!strcmp(method, "GET") && !strcmp(path, "/api/v1/stats")) {
-    char b[1536];
+    char b[2048];
     pthread_mutex_lock(&lock);
     size_t memory = 0;
     for (size_t i = 0; i < db.count; i++)
@@ -379,11 +413,14 @@ static void serve_client(int fd) {
              "\"accepted_observations\":%llu,\"skipped_blocked\":%llu,"
              "\"skipped_reserved\":%llu,\"skipped_stale\":%llu,\"bad_entries\":%llu,"
              "\"last_poll\":%lld,\"poll_error\":\"%s\",\"table\":{\"names\":%zu,"
-             "\"addresses\":%zu,\"memory\":%zu},\"excluded_subnets\":%zu}",
+             "\"addresses\":%zu,\"memory\":%zu},\"excluded_subnets\":%zu,"
+             "\"skipped_filtered\":%llu,\"domain_filter\":{\"mode\":\"%s\",\"patterns\":%zu,"
+             "\"rev\":\"%s\"}}",
              AGH_MAWG_VERSION, (unsigned long long)db.seq, poll_attempts, poll_ok, poll_entries,
              a_questions, a_answers, accepted_observations, skipped_blocked, skipped_reserved,
              skipped_stale, bad_entries, (long long)last_poll, poll_error, stat_names,
-             stat_addresses, memory, subnet_filter_count());
+             stat_addresses, memory, subnet_filter_count(), skipped_filtered,
+             domain_filter_active() ? "list" : "all", domain_filter_count(), domain_filter_rev());
     pthread_mutex_unlock(&lock);
     reply(fd, 200, "application/json", b);
     free(req);
@@ -510,6 +547,8 @@ int main(int argc, char **argv) {
   last_save = (int64_t)time(NULL);
   if (subnet_filter_load(&db, state_path) != 0 && verbose)
     fprintf(stderr, "subnet filter load failed; waiting for MAWG sync\n");
+  if (domain_filter_load(state_path) != 0 && verbose)
+    fprintf(stderr, "domain filter file is damaged; accepting every name until MAWG pushes it\n");
   /* No SA_RESTART: a signal must interrupt blocking calls. SIGPIPE from a client that hung up
    * must never kill the daemon. */
   struct sigaction sa;

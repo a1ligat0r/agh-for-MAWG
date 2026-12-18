@@ -174,7 +174,7 @@ def main():
     st = d.json("/api/v1/stats")
     check(st["skipped_blocked"] == 2 and st["skipped_reserved"] == 1 and st["skipped_stale"] == 1, "skip counters: %s" % {k: st[k] for k in st if k.startswith("skipped")})
     v = d.json("/api/v1/version")
-    check(v.get("api") == 2 and v["name"] == "agh-for-mawg", "version contract: %s" % v)
+    check(v.get("api") == 3 and v["name"] == "agh-for-mawg", "version contract: %s" % v)
 
     print("[2] transport robustness")
     for i in range(200):
@@ -316,9 +316,85 @@ def warmup_and_catchup():
     m.stop()
 
 
+def domain_filter():
+    print("[7] domain filter: prune, instant re-read of the log window, persistence")
+    now = time.time()
+    m = Mock()
+    names = ["a.example.com", "b.c.example.com", "www.exact.org", "a.www.exact.org", "music.youtube.com",
+             "ads.tracker.io", "cdn.other.net", "badexample.com", "example.com.evil.org"]
+    m.rows = [{"name": n, "ts": now - 600 + i, "ips": ["51.%d.%d.7" % (i // 250, i % 250)]} for i, n in enumerate(names)]
+    m.rows += [{"name": "noise%d.cdn.example-noise.net" % i, "ts": now - 500 + i * 0.1, "ips": ["52.%d.%d.7" % (i // 250, i % 250)]} for i in range(300)]
+    os.makedirs(os.path.join(TMP, "df"))
+    d = Daemon("df", m.url, "-i", "30")
+    check(d.wait_poll() and len(entries(d)) == 309, "without a filter every name is kept (%d pairs)" % len(entries(d)))
+    st = d.json("/api/v1/stats")
+    check(st["domain_filter"] == {"mode": "all", "patterns": 0, "rev": ""}, "no filter by default: %s" % st["domain_filter"])
+    check(d.json("/api/v1/version")["api"] == 3, "contract level 3")
+
+    body = "rev c0ffee\nsuffix example.com\nexact www.exact.org\nhas youtube\n"
+    code, out = d.req("PUT", "/api/v1/domain-filter", body)
+    check(code == 200 and json.loads(out) == {"ok": True, "changed": True, "patterns": 3}, "PUT filter -> %s %s" % (code, out))
+    kept = sorted(x["name"] for x in entries(d))
+    check(kept == ["a.example.com", "b.c.example.com", "music.youtube.com", "www.exact.org"],
+          "the table is pruned at once to matching names: %s" % kept)
+    st = d.json("/api/v1/stats")
+    check(st["domain_filter"] == {"mode": "list", "patterns": 3, "rev": "c0ffee"} and st["table"]["names"] == 4,
+          "stats show the active filter and the pruned table: %s %s" % (st["domain_filter"], st["table"]))
+    code, out = d.req("PUT", "/api/v1/domain-filter", body)
+    check(code == 200 and json.loads(out)["changed"] is False, "the same filter again changes nothing")
+
+    # invalid text and oversize bodies leave the filter alone
+    check(d.req("PUT", "/api/v1/domain-filter", "bogus example.com\n")[0] == 400, "invalid directive -> 400")
+    check(d.req("PUT", "/api/v1/domain-filter", "suffix a\naccept-all\n")[0] == 400, "accept-all with patterns -> 400")
+    check(d.req("PUT", "/api/v1/exclude-subnets", "x" * 70000)[0] == 413, "the subnet endpoint keeps its small limit")
+    check(d.json("/api/v1/stats")["domain_filter"]["patterns"] == 3, "rejected texts do not touch the active filter")
+
+    # a new pattern: the pairs of that name were never stored, the daemon must re-read the window
+    # at once (not after the 30 s interval) and backfill them
+    before = len(m.requests)
+    t0 = time.time()
+    code, out = d.req("PUT", "/api/v1/domain-filter", body + "suffix other.net\n")
+    check(code == 200, "PUT with a new pattern")
+    ok = False
+    while time.time() - t0 < 6:
+        if any(x["name"] == "cdn.other.net" for x in entries(d)):
+            ok = True
+            break
+        time.sleep(0.2)
+    check(ok, "the new name is backfilled from the log window within %.1f s (no wait for the interval)" % (time.time() - t0))
+    reqs = m.requests[before:]
+    check(reqs and reqs[0][1].get("limit") == "1000", "the re-read is a warm-up from full pages (%s)" % [q.get("limit") for _, q in reqs][:3])
+    check(not any(x["name"].startswith("noise") for x in entries(d)), "unrelated names are still filtered out")
+
+    # the filter survives a restart (before MAWG pushes anything)
+    t, rc = d.term()
+    check(rc == 0, "clean exit")
+    d2 = Daemon("df", m.url, "-i", "30")
+    check(d2.json("/api/v1/stats")["domain_filter"]["patterns"] == 4, "filter loaded from its file at start")
+    check(d2.wait_poll() and not any(x["name"].startswith("noise") for x in entries(d2)), "and applied to the very first warm-up")
+    st = d2.json("/api/v1/stats")
+    check(st["skipped_filtered"] > 0, "dropped names are counted: skipped_filtered=%d" % st["skipped_filtered"])
+
+    # accept-all brings every name back (the window is re-read)
+    code, out = d2.req("PUT", "/api/v1/domain-filter", "rev beef\naccept-all\n")
+    check(code == 200 and json.loads(out)["changed"] is True, "accept-all clears the filter")
+    ok = False
+    t0 = time.time()
+    while time.time() - t0 < 6:
+        if len(entries(d2)) >= 309:
+            ok = True
+            break
+        time.sleep(0.2)
+    check(ok, "every name is back after the window is re-read (%d pairs)" % len(entries(d2)))
+    check(d2.json("/api/v1/stats")["domain_filter"]["mode"] == "all", "mode is all again")
+    d2.term()
+    m.stop()
+
+
 try:
     main()
     warmup_and_catchup()
+    domain_filter()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 print("\n%d checks passed, %d failed" % (passed, len(failures)))
