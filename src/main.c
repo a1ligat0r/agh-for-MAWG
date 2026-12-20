@@ -292,6 +292,20 @@ static void reply(int fd, int code, const char *type, const char *body) {
     (void)write_all(fd, body, strlen(body));
   }
 }
+/* A reply was sent while the request body is (partly) unread. Closing the socket now would make
+ * the kernel answer the unread data with RST, and the client would get a broken pipe instead of
+ * our response. So: send FIN, then read and discard what the client still sends (bounded in size;
+ * every read has the 2 s receive timeout). */
+#define DRAIN_MAX (4 * 1024 * 1024)
+static void drain_input(int fd) {
+  char buf[4096];
+  size_t total = 0;
+  ssize_t r;
+  shutdown(fd, SHUT_WR);
+  while (total < DRAIN_MAX && (r = read(fd, buf, sizeof(buf))) > 0)
+    total += (size_t)r;
+}
+
 static void serve_client(int fd) {
   struct timeval tv = {.tv_sec = 2, .tv_usec = 0}; /* a silent client must not freeze the API */
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -334,6 +348,7 @@ static void serve_client(int fd) {
   size_t body_limit = !strcmp(path, "/api/v1/domain-filter") ? (size_t)DF_MAX_BODY : 65536;
   if (body_len > body_limit) {
     reply(fd, 413, "text/plain", "body too large");
+    drain_input(fd);
     free(req);
     return;
   }

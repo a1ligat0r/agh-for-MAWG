@@ -17,6 +17,12 @@ TMP = tempfile.mkdtemp(prefix="agh-e2e-")
 failures, passed = [], 0
 
 
+def annotate(title, msg):
+    """GitHub Actions turns this into an annotation of the run (readable without the raw log)."""
+    if os.environ.get("GITHUB_ACTIONS"):
+        print("::error title=%s::%s" % (title, msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")))
+
+
 def check(cond, msg):
     global passed
     if cond:
@@ -25,6 +31,7 @@ def check(cond, msg):
     else:
         failures.append(msg)
         print("  FAIL " + msg)
+        annotate("e2e check failed", msg)
 
 
 def iso(ts):
@@ -347,6 +354,15 @@ def domain_filter():
     check(d.req("PUT", "/api/v1/domain-filter", "bogus example.com\n")[0] == 400, "invalid directive -> 400")
     check(d.req("PUT", "/api/v1/domain-filter", "suffix a\naccept-all\n")[0] == 400, "accept-all with patterns -> 400")
     check(d.req("PUT", "/api/v1/exclude-subnets", "x" * 70000)[0] == 413, "the subnet endpoint keeps its small limit")
+    # a rejected body must still get its answer: closing with unread data used to end in a reset
+    # (BrokenPipe on the client) instead of the 413
+    for size in (300000, 3000000):
+        try:
+            code = d.req("PUT", "/api/v1/exclude-subnets", "x" * size)[0]
+        except OSError as e:
+            code = repr(e)
+        check(code == 413, "an oversize body (%d bytes) is answered with 413, not a reset: %s" % (size, code))
+    check(d.get("/healthz")[0] == 200, "and the daemon keeps serving")
     check(d.json("/api/v1/stats")["domain_filter"]["patterns"] == 3, "rejected texts do not touch the active filter")
 
     # a new pattern: the pairs of that name were never stored, the daemon must re-read the window
@@ -391,10 +407,18 @@ def domain_filter():
     m.stop()
 
 
+import traceback
+
 try:
-    main()
-    warmup_and_catchup()
-    domain_filter()
+    # every section on its own: one crash must not hide the others
+    for section in (main, warmup_and_catchup, domain_filter):
+        try:
+            section()
+        except Exception as e:  # noqa: BLE001 - report and go on
+            tb = traceback.format_exc()
+            print(tb)
+            failures.append("section %s crashed: %r" % (section.__name__, e))
+            annotate("e2e section crashed: " + section.__name__, tb[-900:])
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 print("\n%d checks passed, %d failed" % (passed, len(failures)))
